@@ -73,13 +73,13 @@ When the Remote writes `0xB007` to 0x0102 and the board is cool, the board enter
 
 ### Flasher contract (for the Remote and `tools/link_flash.py`)
 
-1. Write target 0. Poll until the heater reads 50 °C or less. Write `0xB007` to 0x0102 and wait for the normal reply.
+1. Read the air target and write 0 only if it isn't 0 already. (While a fault is latched the board refuses every target write, but the fault loop already holds target 0.) Poll until the heater reads 50 °C or less. Write `0xB007` to 0x0102 and wait for the normal reply.
 2. Switch the UART to 8E1. After about 100 ms, send `0x7F` and expect ACK `0x79`. Retry the sync for a few seconds.
 3. Erase only the pages the image needs, with Extended Erase page numbers, never mass erase. Page 29 (0x08007400) is the last one allowed. Pages 30 and 31 hold NVS calibration and the latched fault, and must survive.
 4. Write, then read back and verify. Never send the write-protect, read-protect or option-byte commands.
-5. Write the first 256 bytes (which hold word 0) last, after everything else is written and verified, then verify them. Until then word 0 stays erased, so a power loss leaves a board that boots into the ROM.
+5. Write the first 256 bytes (which hold word 0) last, after everything else is written and verified: bytes 4–255 first, verified, then word 0 alone as a final 4-byte write, verified. Until then word 0 stays erased, so a power loss leaves a board that boots into the ROM.
 6. Go to 0x08000000. The new firmware resets once (step 2 of early boot) and then talks Modbus again.
-7. If anything fails, the board stays in the ROM with no application, heater and fan off. Retrying from step 2 is safe. After a power cycle it boots straight into the ROM (the heater pin then floats; see bench check 3). So a Remote that gets no Modbus reply at power-up should try the ROM sync and offer a reflash.
+7. If anything fails, the board stays in the ROM with no application, heater and fan off. Retrying from step 2 is safe. After a power cycle it boots straight into the ROM (the heater pin then floats; see bench check 3). So a Remote that gets no Modbus reply at power-up should try the ROM sync and offer a reflash. After such a recovery flash the chip may keep booting the ROM until the next power cycle: on F04x the empty flag may refresh only when the option bytes load at power-on (unverified; bench check 5). If Modbus stays silent after Go but the ROM sync answers, ask the user to power-cycle the board rather than reflash again.
 8. Send nothing at 8N1 after the `0xB007` reply, and never resend `0xB007` blindly: stray frames may upset the ROM's autobaud.
 
 **Trust boundary (owner's choice: entry allowed with any fault latched).** Only the flasher's discipline protects pages 30 and 31. A flasher that mass-erases, or erases page 30 or 31, wipes the latched fault and the calibration, and the board would heat again on the next target. The Remote must never send a global erase and must refuse any page above 29. AGENTS.md records this.
@@ -102,7 +102,8 @@ When the Remote writes `0xB007` to 0x0102 and the board is cool, the board enter
 2. NVS calibration and a latched fault both survive a reflash.
 3. The heater pin stays low during the flash: no triac conduction and the element doesn't warm. Also power-cycle a board left in the ROM (page 0 erased): it must boot into the ROM, and with PA1 floating the triac must not conduct.
 4. The write is refused with the heater above 50 °C, with a target set, and with a thermistor unplugged.
-5. Interrupt a flash (unplug mid-write), power-cycle, and recover with `link_flash.py` without `--enter`.
+5. Interrupt a flash (unplug mid-write), power-cycle, and recover with `link_flash.py` without `--enter`. Note whether the firmware runs right after Go or only after another power cycle; if the latter, consider an `OBL_LAUNCH` reset in early boot as a follow-up.
+6. Run `link_flash.py --enter` with a fault latched: entry must work.
 
 ## Docs
 
