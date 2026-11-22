@@ -9,6 +9,8 @@ Usage:
   python tools/link_probe.py COM5 clear 7     clear active fault code 7
   python tools/link_probe.py COM5 raw         all registers undecoded, plus the
                                               frames on the wire
+  python tools/link_probe.py COM5 bootloader  enter the ROM bootloader (target 0,
+                                              heater at or below 50 °C)
 
 Exit code 0 on success, 1 on a timeout, a Modbus exception reply or any
 other error, 2 on bad arguments.
@@ -187,6 +189,18 @@ def cmd_clear(link, code):
     print("clear accepted; the heater resets into a normal boot")
 
 
+def cmd_bootloader(link):
+    try:
+        link.write(CONTROL_BASE + 2, 0xB007)
+    except ProbeError:
+        target = link.read(False, 0x0C, 1)[0]
+        heater = link.read(False, 0x0A, 1)[0]
+        print(f"bootloader refused: air_target {temp_text(target)}, "
+              f"heater_temp {temp_text(heater)} (needs target 0 and heater <= 50 °C)")
+        raise
+    print("entering ROM bootloader; switch to 8E1 and sync with 0x7F")
+
+
 def fault_code(text):
     value = int(text, 16) if text.lower().startswith("0x") else int(text, 10)
     if not 0 <= value <= 0xFFFF:
@@ -207,6 +221,7 @@ def main(argv=None):
     p.add_argument("celsius", type=float)
     p = sub.add_parser("clear", help="write clear_fault with the active fault code")
     p.add_argument("code", type=fault_code, help="fault code, e.g. 7 or 0x07")
+    sub.add_parser("bootloader", help="write 0xB007 to enter the ROM bootloader")
     sub.add_parser("raw", help="print all registers undecoded and log the frames")
     args = ap.parse_args(argv)
 
@@ -221,6 +236,8 @@ def main(argv=None):
             cmd_target(link, args.celsius)
         elif args.cmd == "clear":
             cmd_clear(link, args.code)
+        elif args.cmd == "bootloader":
+            cmd_bootloader(link)
     except ProbeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

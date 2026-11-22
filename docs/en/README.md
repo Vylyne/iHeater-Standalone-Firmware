@@ -241,6 +241,26 @@ python tools/link_probe.py COM5 raw         # undecoded registers plus the frame
 
 The exit code is 0 on success, 1 on a timeout or error reply, 2 on bad arguments.
 
+#### Firmware update over the link
+
+Writing `0xB007` to holding register `0x0102` makes the board reply, reset and enter the STM32 ROM bootloader (ST USART protocol, AN3155; 8E1, sync with `0x7F`), so the Remote can reflash it over the same two wires.
+
+- **Cool-down rule:** the write is accepted only when the air target is 0, both thermistors read valid and the heater is at or below 50 °C. Otherwise the reply is exception 0x02; any other value gives 0x03. The ROM bootloader cannot run the fan, so write target 0 first and poll the heater temperature. The write is allowed while a fault is latched.
+- **A latched fault survives a reflash.** The fault page is never erased, so after the update the board boots back into the fault.
+- **Erase pages 0–29 only** (never mass erase). Pages 30 and 31 hold the calibration and the stored fault code.
+- **Flashing a non-UART build loses the link.** Getting it back needs the BOOT button.
+- If a flash fails, the board stays in the ROM bootloader with the heater and fan off. Retry from the sync, or power-cycle it.
+
+The reference flasher `tools/link_flash.py` needs `pyserial` (and `pymodbus` for `--enter`):
+
+```
+python tools/link_flash.py COM5 firmware.bin --enter   # enter the bootloader, erase, write, verify, start
+python tools/link_flash.py COM5 firmware.bin           # board already in the bootloader
+python tools/link_probe.py COM5 bootloader             # only enter the bootloader
+```
+
+It refuses an image that is empty, over 30720 bytes, or has a bad stack pointer or reset vector. The exit code is 0 on success, 1 on a NACK or timeout, 2 on bad arguments.
+
 ---
 
 ## How to Flash the Firmware
