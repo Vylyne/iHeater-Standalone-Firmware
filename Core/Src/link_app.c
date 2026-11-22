@@ -244,8 +244,14 @@ void LinkApp_Service(uint8_t active_fault)
 
         /* Bootloader entry: the write handler only approves it when the gate
          * passed; the gate is checked again with live values because this
-         * path leaves the application. */
-        bool do_boot = s_regs.cmd.bootloader_approved && resp_len > 0;
+         * path leaves the application. Only a normal reply counts: an FC 0x10
+         * frame can approve 0x0102 and still fail on a later register
+         * ("earlier writes stay applied"), and the Remote reads that
+         * exception as a refusal. A frame that carries an approved clear and
+         * 0xB007 together resets through the clear path above and never gets
+         * here (fails safe: the flasher's sync times out and it retries). */
+        bool do_boot = s_regs.cmd.bootloader_approved && resp_len > 0 &&
+                       (resp[1] & 0x80U) == 0U;
         s_regs.cmd.bootloader_approved = false;
 
         if (do_boot)
@@ -262,7 +268,9 @@ void LinkApp_Service(uint8_t active_fault)
                 NVIC_SystemReset(); /* does not return */
             }
 
-            /* Should not happen: the handler already checked the gate. */
+            /* The handler's gate passed but the live one does not: reachable
+             * by design, e.g. an FC 0x10 that writes 0x0102 = 0xB007 and then
+             * a non-zero target at 0x0100. Refuse and carry on as normal. */
             resp_len = modbus_exception(req[1], MODBUS_EX_ILLEGAL_ADDRESS, resp, sizeof resp);
         }
 
