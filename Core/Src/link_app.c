@@ -9,6 +9,7 @@
 #include "link_regs.h"
 #include "link_state.h"
 #include "fault_policy.h"
+#include "boot_entry.h"
 #include <math.h>
 
 /* Live values owned by main.c */
@@ -19,6 +20,7 @@ extern float heater_setpoint;
 extern float pwm; /* heater PID output, percent 0..100 */
 void ClearErrorCode(void); /* main.c: writes ERROR_NONE to the fault page */
 uint32_t LoadErrorCode(void); /* main.c: reads the fault page back */
+void SetHeaterPWM(float pwm_percent); /* main.c: heater PWM duty, percent */
 
 static LinkRegs s_regs; /* persistent: the write handler owns snap.last_clear_result */
 static LinkState s_link;
@@ -38,6 +40,13 @@ static volatile uint32_t s_clears_magic __attribute__((section(".noinit")));
 static volatile uint32_t s_clears_left __attribute__((section(".noinit")));
 static volatile uint32_t s_last_fault __attribute__((section(".noinit")));
 static volatile uint32_t s_last_clear_result __attribute__((section(".noinit"))); /* ClearResult */
+
+/* ROM bootloader entry request, set just before the software reset that a
+ * write of 0x0102 triggers, read by LinkApp_EarlyBoot on the next boot. Two
+ * words (the flag and its complement) because RAM is random at power-on: one
+ * word could match by chance, a matching pair practically cannot. */
+static volatile uint32_t s_boot_flag __attribute__((section(".noinit")));
+static volatile uint32_t s_boot_flag_inv __attribute__((section(".noinit")));
 
 static const ModbusHandlers s_handlers = {
     link_regs_read_input,
@@ -90,6 +99,37 @@ static void refresh_snapshot(uint8_t active_fault, uint32_t now_ms)
     s->uptime_s = now_ms / 1000U;
     s->link_loss_count = s_link.loss_count;
     s->hold_remaining_s = link_state_hold_remaining_s(&s_link, now_ms);
+}
+
+void LinkApp_EarlyBoot(void)
+{
+    /* Runs before HAL_Init: CMSIS register access only. */
+    RCC->APB2ENR |= RCC_APB2ENR_SYSCFGEN;
+    (void)RCC->APB2ENR;
+    BootDecision d = boot_entry_decide(s_boot_flag, s_boot_flag_inv, RCC->CSR,
+                                       SYSCFG->CFGR1 & SYSCFG_CFGR1_MEM_MODE);
+    s_boot_flag = 0U;
+    s_boot_flag_inv = 0U;
+    if (d == BOOT_RESET)
+        NVIC_SystemReset();
+    if (d != BOOT_ENTER_ROM)
+        return;
+
+    RCC->CSR |= RCC_CSR_RMVF;          /* so a Go without a reset is seen as one */
+    RCC->AHBENR |= RCC_AHBENR_GPIOAEN; /* PA1 heater, PA2 fan: outputs, low */
+    (void)RCC->AHBENR;
+    GPIOA->BRR = (1U << 1) | (1U << 2);
+    GPIOA->OTYPER &= ~((1U << 1) | (1U << 2));
+    GPIOA->MODER = (GPIOA->MODER & ~((3U << 2) | (3U << 4))) | (1U << 2) | (1U << 4);
+
+    SYSCFG->CFGR1 = (SYSCFG->CFGR1 & ~SYSCFG_CFGR1_MEM_MODE) | SYSCFG_CFGR1_MEM_MODE_0;
+    uint32_t sp = *(volatile uint32_t *)0x00000000UL; /* system memory, now at 0 */
+    uint32_t pc = *(volatile uint32_t *)0x00000004UL;
+    __set_MSP(sp);
+    ((void (*)(void))pc)();
+    for (;;)
+    {
+    }
 }
 
 void LinkApp_Init(uint8_t active_fault)
@@ -200,6 +240,30 @@ void LinkApp_Service(uint8_t active_fault)
             s_last_clear_result = CLEAR_NONE;
             s_regs.snap.last_clear_result = CLEAR_NONE;
             resp_len = modbus_exception(req[1], MODBUS_EX_SERVER_FAILURE, resp, sizeof resp);
+        }
+
+        /* Bootloader entry: the write handler only approves it when the gate
+         * passed; the gate is checked again with live values because this
+         * path leaves the application. */
+        bool do_boot = s_regs.cmd.bootloader_approved && resp_len > 0;
+        s_regs.cmd.bootloader_approved = false;
+
+        if (do_boot)
+        {
+            if (fault_bootloader_allowed(s_target_c, air_temp, heater_temp))
+            {
+                /* Heater and fan off before the reply; the reset drops the
+                 * pins to inputs and EarlyBoot drives them low again. */
+                SetHeaterPWM(0.0f);
+                HAL_GPIO_WritePin(FAN_GPIO_Port, FAN_Pin, GPIO_PIN_RESET);
+                link_uart_send(resp, (size_t)resp_len); /* returns after TC */
+                s_boot_flag = BOOT_ENTRY_FLAG;
+                s_boot_flag_inv = (uint32_t)~BOOT_ENTRY_FLAG;
+                NVIC_SystemReset(); /* does not return */
+            }
+
+            /* Should not happen: the handler already checked the gate. */
+            resp_len = modbus_exception(req[1], MODBUS_EX_ILLEGAL_ADDRESS, resp, sizeof resp);
         }
 
         if (resp_len > 0)

@@ -7,6 +7,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* First statement in main(), before HAL_Init (CMSIS register access only).
+ * Normally returns at once. After an approved bootloader request (0x0102) it
+ * holds the heater and fan pins low and jumps into the ROM bootloader; it
+ * does not return. If the system memory is already mapped at 0, or the reset
+ * flags were already cleared (the ROM jumped back without a reset), it
+ * resets so the application starts clean. */
+void LinkApp_EarlyBoot(void);
+
 /* Reset cause (RCC_CSR is read and cleared on the first call only), safe
  * tracker, link state, target 0, USART1. Call after the ADC DMA start.
  * The first call also re-arms the remote-clear counter and last_fault on a

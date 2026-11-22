@@ -221,7 +221,9 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-
+#if INPUT_MODE == INPUT_MODE_UART
+  LinkApp_EarlyBoot(); /* before HAL_Init: may jump into the ROM bootloader */
+#endif
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
