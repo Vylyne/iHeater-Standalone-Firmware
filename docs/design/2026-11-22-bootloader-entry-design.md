@@ -101,8 +101,8 @@ When the Remote writes `0xB007` to 0x0102 and the board is cool, the board enter
 1. First, with `tools/link_flash.py` from a PC through a USB-UART on the link wires: entry, the ROM stays resident after the jump (empty check), sync, page erase, write, verify, Go. Confirm the ROM really talks on pins 17/18 with TX and RX the same way round as the link. This is the main open risk.
 2. NVS calibration and a latched fault both survive a reflash.
 3. The heater pin stays low during the flash: no triac conduction and the element doesn't warm. Also power-cycle a board left in the ROM (page 0 erased): it must boot into the ROM, and with PA1 floating the triac must not conduct.
-5. Interrupt a flash (unplug mid-write), power-cycle, and recover with `link_flash.py` without `--enter`.
 4. The write is refused with the heater above 50 °C, with a target set, and with a thermistor unplugged.
+5. Interrupt a flash (unplug mid-write), power-cycle, and recover with `link_flash.py` without `--enter`.
 
 ## Docs
 
