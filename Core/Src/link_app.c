@@ -101,6 +101,58 @@ static void refresh_snapshot(uint8_t active_fault, uint32_t now_ms)
     s->hold_remaining_s = link_state_hold_remaining_s(&s_link, now_ms);
 }
 
+/* Erase flash page 0, map system memory at 0 and jump to the ROM bootloader.
+ *
+ * Runs from RAM (.RamFunc, copied with .data): the erase stalls the flash
+ * bus, so nothing here may fetch from flash. No calls at all (no HAL, no
+ * out-of-line helper), only direct register access. The literal pool sits
+ * in the same section.
+ *
+ * Why erase: on STM32F04x the ROM bootloader's empty check sends a jump from
+ * user code straight back to user flash unless the word at 0x08000000 is
+ * erased when the jump happens. So entering the ROM is destructive: the
+ * application stays erased until it is reflashed, and a power cycle boots the
+ * ROM (BOOT0 low, empty check) until a flash succeeds.
+ *
+ * Only page 0 is touched. Pages 30 and 31 (calibration, stored fault) are
+ * never written here. No IWDG refresh: the watchdog has not started this
+ * early in main(). PRIMASK is left alone (no interrupt is enabled yet). */
+__attribute__((section(".RamFunc"), noinline, noreturn))
+static void boot_rom_erase_and_jump(void)
+{
+    if ((FLASH->CR & FLASH_CR_LOCK) != 0U)
+    {
+        FLASH->KEYR = 0x45670123U;
+        FLASH->KEYR = 0xCDEF89ABU;
+    }
+    while ((FLASH->SR & FLASH_SR_BSY) != 0U)
+    {
+    }
+    FLASH->SR = FLASH_SR_EOP | FLASH_SR_PGERR | FLASH_SR_WRPERR; /* write 1 to clear */
+
+    FLASH->CR |= FLASH_CR_PER;
+    FLASH->AR = 0x08000000U;
+    FLASH->CR |= FLASH_CR_STRT;
+    while ((FLASH->SR & FLASH_SR_BSY) != 0U)
+    {
+    }
+    FLASH->SR = FLASH_SR_EOP;
+    FLASH->CR &= ~FLASH_CR_PER;
+    FLASH->CR |= FLASH_CR_LOCK;
+
+    SYSCFG->CFGR1 = (SYSCFG->CFGR1 & ~SYSCFG_CFGR1_MEM_MODE) | SYSCFG_CFGR1_MEM_MODE_0;
+
+    /* System memory: initial SP at 0x1FFFC400, reset vector at 0x1FFFC404
+     * (read at the real address, not through 0, which is a null pointer). */
+    uint32_t sp = *(volatile uint32_t *)0x1FFFC400UL;
+    uint32_t pc = *(volatile uint32_t *)0x1FFFC404UL;
+    __set_MSP(sp);
+    ((void (*)(void))pc)();
+    for (;;)
+    {
+    }
+}
+
 void LinkApp_EarlyBoot(void)
 {
     /* Runs before HAL_Init: CMSIS register access only. */
@@ -115,6 +167,8 @@ void LinkApp_EarlyBoot(void)
     if (d != BOOT_ENTER_ROM)
         return;
 
+    /* Destructive from here: the application is erased and the board stays in
+     * the ROM bootloader, also across power cycles, until a flash succeeds. */
     RCC->CSR |= RCC_CSR_RMVF;          /* so a Go without a reset is seen as one */
     RCC->AHBENR |= RCC_AHBENR_GPIOAEN; /* PA1 heater, PA2 fan: outputs, low */
     (void)RCC->AHBENR;
@@ -122,14 +176,7 @@ void LinkApp_EarlyBoot(void)
     GPIOA->OTYPER &= ~((1U << 1) | (1U << 2));
     GPIOA->MODER = (GPIOA->MODER & ~((3U << 2) | (3U << 4))) | (1U << 2) | (1U << 4);
 
-    SYSCFG->CFGR1 = (SYSCFG->CFGR1 & ~SYSCFG_CFGR1_MEM_MODE) | SYSCFG_CFGR1_MEM_MODE_0;
-    uint32_t sp = *(volatile uint32_t *)0x00000000UL; /* system memory, now at 0 */
-    uint32_t pc = *(volatile uint32_t *)0x00000004UL;
-    __set_MSP(sp);
-    ((void (*)(void))pc)();
-    for (;;)
-    {
-    }
+    boot_rom_erase_and_jump(); /* does not return */
 }
 
 void LinkApp_Init(uint8_t active_fault)
