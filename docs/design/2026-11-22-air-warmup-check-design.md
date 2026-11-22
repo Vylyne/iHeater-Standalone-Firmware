@@ -43,6 +43,29 @@ The UART build checks the air once per target, during warm-up, and never faults 
 
 - The heater checks: overheat 0x06 and no-response 0x02. The heater PID is capped at `MAX_TEMP`.
 - Air overheat 0x07, the thermistor open checks 0x04 and 0x05, and the KSD thermal cut-off.
+- The air check itself still catches a dead heater at heating start, and an air thermistor that leaves the chamber after warm-up (its reading drops more than 5 °C below its peak, then no 1 °C rise in 30 min).
+- Residual, accepted: a thermistor that comes loose but still reads warm air. A Klipper chamber cross-check via the Remote is the future backstop.
+
+## Changes after final review
+
+The owner made two decisions, and the rules above are amended as follows.
+
+- Re-arm only when heating starts (target 0 to X) or stops. A change X to Y while heating keeps the state: a satisfied check stays satisfied, and a running window keeps its start time.
+- Re-arm when the air falls more than `AIR_DROP_REARM_C` (5 °C) below its peak since warm-up. The peak follows the air upward while satisfied.
+
+Ordered rules for `air_watch_tick`:
+
+1. If the target changed and either the old or new target is 0 or less, clear tracking, satisfied and faulted. Always store the new target.
+2. If faulted: return true.
+3. If target is 0 or less: clear tracking, return false.
+4. If satisfied: raise the peak if the air is higher; if the air is below peak minus `AIR_DROP_REARM_C`, clear satisfied and continue, otherwise return false.
+5. Air at or above `target - 5`: satisfied, peak = air, return false.
+6. Not tracking: start tracking, return false.
+7. Air above start plus `AIR_MIN_TEMP_DELTA`: satisfied, peak = air, return false.
+8. `AIR_RESPONSE_TIMEOUT_MS` elapsed: latch the fault, return true.
+9. Otherwise return false.
+
+The Tests list is superseded where it conflicts: a different target while heating no longer re-arms, and a drop of more than 5 °C after warm-up re-arms the check.
 
 ## Tests
 
@@ -50,7 +73,7 @@ The UART build checks the air once per target, during warm-up, and never faults 
 - No rise within the timeout after a new target: fault.
 - Rewriting the same target does not re-arm; a different target does.
 - Air already within 5 °C when the target is set: no tracking, no fault.
-- Air drops (door opened) after warm-up was satisfied: no fault.
+- Air drops (door opened) by less than 5 °C after warm-up: no fault.
 - Behaviour across a tick wrap.
 - Target 0 never faults.
 

@@ -212,8 +212,6 @@ The target register `0x0100` accepts 0 (off) or a value from 45 to 85 °C (`LINK
 | `0x08` | Link lost | yes |
 | `0xFF` | Unknown | no |
 
-In the UART build, fault `0x01` is checked once per target change: after a new target the air must rise 1 °C within 30 min, and a chamber that levels off below the target no longer faults.
-
 The table is the `FAULT_TABLE` in `config.h`. A fault stays latched until it is cleared. To clear it remotely, write the active fault code to holding register `0x0101`. The write succeeds only if all of these hold:
 
 - the code equals the active fault and that fault is marked "yes" above;
@@ -221,6 +219,8 @@ The table is the `FAULT_TABLE` in `config.h`. A fault stays latched until it is 
 - the readings have been safe for 5 s: both thermistors valid, air at least 10 °C below `MAX_AIR_TEMP`, heater element at least 10 °C below `MAX_TEMP`.
 
 On success the board clears the stored fault, checks that the fault page reads back as cleared, replies and restarts; the target is 0 after the restart, and `last_clear_result` reads 1. Holding MODE at power-on still clears a fault locally.
+
+Fault `0x01` in the UART build: after heating starts (target goes from 0 to a value) the air must rise 1 °C within 30 min. Changing the target while heating does not restart this check. If the air later falls more than 5 °C below its highest reading, the check restarts. A chamber that levels off below the target does not fault.
 
 Notes for the Remote side:
 
@@ -334,7 +334,7 @@ The device auto-resets and shows an error code using LED indicators. The fan wil
 
 | Code  | Description                               | LED3 | LED2 | LED1  |
 |-------|-------------------------------------------|------|------|-------|
-| 0x01  | Air failed to reach target in time        |![LED OFF](../img/ball_gifs/black_ball.gif)  |![LED OFF](../img/ball_gifs/black_ball.gif) |![LED 10Hz](../img/ball_gifs/blinking_ball_10hz.gif)  |
+| 0x01  | Air failed to reach target in time (UART build: the air did not warm after heating started, or fell and did not recover) |![LED OFF](../img/ball_gifs/black_ball.gif)  |![LED OFF](../img/ball_gifs/black_ball.gif) |![LED 10Hz](../img/ball_gifs/blinking_ball_10hz.gif)  |
 | 0x02  | Heater not responding                     |![LED OFF](../img/ball_gifs/black_ball.gif) |![LED 10Hz](../img/ball_gifs/blinking_ball_10hz.gif)  |![LED OFF](../img/ball_gifs/black_ball.gif)  |
 | 0x03  | Manual shutdown (unused)                  |![LED OFF](../img/ball_gifs/black_ball.gif)  |![LED 10Hz](../img/ball_gifs/blinking_ball_10hz.gif)  |![LED 10Hz](../img/ball_gifs/blinking_ball_10hz.gif)  |
 | 0x04  | Air thermistor disconnected                |![LED 10Hz](../img/ball_gifs/blinking_ball_10hz.gif) |![LED OFF](../img/ball_gifs/black_ball.gif) |![LED OFF](../img/ball_gifs/black_ball.gif)   |

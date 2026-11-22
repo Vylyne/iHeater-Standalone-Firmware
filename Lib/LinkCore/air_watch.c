@@ -4,6 +4,7 @@
 void air_watch_init(AirWatch *w)
 {
     w->last_target_c = 0.0f;
+    w->peak_c = 0.0f;
     w->start_c = 0.0f;
     w->start_ms = 0;
     w->tracking = false;
@@ -14,10 +15,12 @@ void air_watch_init(AirWatch *w)
 bool air_watch_tick(AirWatch *w, float target_c, float air_c, uint32_t now_ms)
 {
     if (target_c != w->last_target_c) {
+        if (w->last_target_c <= 0.0f || target_c <= 0.0f) {
+            w->tracking = false;
+            w->satisfied = false;
+            w->faulted = false;
+        }
         w->last_target_c = target_c;
-        w->tracking = false;
-        w->satisfied = false;
-        w->faulted = false;
     }
     if (w->faulted) {
         return true;
@@ -27,10 +30,18 @@ bool air_watch_tick(AirWatch *w, float target_c, float air_c, uint32_t now_ms)
         return false;
     }
     if (w->satisfied) {
-        return false;
+        if (air_c > w->peak_c) {
+            w->peak_c = air_c;
+        }
+        if (air_c < w->peak_c - AIR_DROP_REARM_C) {
+            w->satisfied = false;
+        } else {
+            return false;
+        }
     }
     if (air_c >= target_c - 5.0f) {
         w->satisfied = true;
+        w->peak_c = air_c;
         w->tracking = false;
         return false;
     }
@@ -42,6 +53,7 @@ bool air_watch_tick(AirWatch *w, float target_c, float air_c, uint32_t now_ms)
     }
     if (air_c > w->start_c + AIR_MIN_TEMP_DELTA) {
         w->satisfied = true;
+        w->peak_c = air_c;
         w->tracking = false;
         return false;
     }

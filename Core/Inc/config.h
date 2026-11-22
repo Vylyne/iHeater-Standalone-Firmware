@@ -142,6 +142,7 @@ enum Mode
 
 #define AIR_MIN_TEMP_DELTA 1.0f                  // Minimum required air temperature increase
 #define AIR_RESPONSE_TIMEOUT_MS (1000 * 60 * 30) // Time to wait for air response
+#define AIR_DROP_REARM_C 5.0f                    // UART build: re-arm the air check if air falls this far below its peak since warm-up
 
 #define FAN_ON_TEMP 55.0f
 #define FAN_OFF_TEMP 35.0f

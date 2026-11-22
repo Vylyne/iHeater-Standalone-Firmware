@@ -211,8 +211,6 @@ Modbus RTU, адрес slave 1, 115200 бод, 8N1. Поддерживаются
 | `0x08` | Потеря связи | да |
 | `0xFF` | Неизвестная | нет |
 
-В сборке UART ошибка `0x01` проверяется один раз при каждой смене уставки: после новой уставки воздух должен прогреться на 1 °C за 30 мин, а камера, которая вышла на плато ниже уставки, больше не вызывает ошибку.
-
 Таблица задана как `FAULT_TABLE` в `config.h`. Ошибка остаётся зафиксированной, пока её не сбросят. Для удалённого сброса запишите код активной ошибки в holding-регистр `0x0101`. Запись проходит, только если выполнено всё:
 
 - код совпадает с активной ошибкой, и для неё выше указано «да»;
@@ -220,6 +218,8 @@ Modbus RTU, адрес slave 1, 115200 бод, 8N1. Поддерживаются
 - показания были безопасными 5 с: оба термистора исправны, воздух минимум на 10 °C ниже `MAX_AIR_TEMP`, нагреватель минимум на 10 °C ниже `MAX_TEMP`.
 
 При успехе плата стирает сохранённую ошибку, проверяет, что страница ошибки читается как стёртая, отвечает и перезапускается; после перезапуска уставка равна 0, а `last_clear_result` равен 1. Удержание MODE при включении по-прежнему сбрасывает ошибку локально.
+
+Ошибка `0x01` в сборке UART: после начала нагрева (уставка меняется с 0 на значение) воздух должен прогреться на 1 °C за 30 мин. Смена уставки во время нагрева не перезапускает эту проверку. Если позже воздух опускается более чем на 5 °C ниже своего максимума, проверка начинается заново. Камера, которая вышла на плато ниже уставки, ошибку не вызывает.
 
 Заметки для стороны Remote:
 
@@ -324,7 +324,7 @@ python tools/link_probe.py COM5 raw         # регистры без расши
 
 | Code  | Description                               | LED3 | LED2 | LED1  |
 |-------|-------------------------------------------|------|------|-------|
-| 0x01  | Air failed to reach target in time        |![LED OFF](../img/ball_gifs/black_ball.gif)  |![LED OFF](../img/ball_gifs/black_ball.gif) |![LED 10Hz](../img/ball_gifs/blinking_ball_10hz.gif)  |
+| 0x01  | Air failed to reach target in time (UART build: the air did not warm after heating started, or fell and did not recover) |![LED OFF](../img/ball_gifs/black_ball.gif)  |![LED OFF](../img/ball_gifs/black_ball.gif) |![LED 10Hz](../img/ball_gifs/blinking_ball_10hz.gif)  |
 | 0x02  | Heater not responding                     |![LED OFF](../img/ball_gifs/black_ball.gif) |![LED 10Hz](../img/ball_gifs/blinking_ball_10hz.gif)  |![LED OFF](../img/ball_gifs/black_ball.gif)  |
 | 0x03  | Manual shutdown (unused)                  |![LED OFF](../img/ball_gifs/black_ball.gif)  |![LED 10Hz](../img/ball_gifs/blinking_ball_10hz.gif)  |![LED 10Hz](../img/ball_gifs/blinking_ball_10hz.gif)  |
 | 0x04  | Air thermistor disconnected                |![LED 10Hz](../img/ball_gifs/blinking_ball_10hz.gif) |![LED OFF](../img/ball_gifs/black_ball.gif) |![LED OFF](../img/ball_gifs/black_ball.gif)   |
