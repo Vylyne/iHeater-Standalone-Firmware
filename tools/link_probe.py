@@ -10,7 +10,11 @@ Usage:
   python tools/link_probe.py COM5 raw         all registers undecoded, plus the
                                               frames on the wire
   python tools/link_probe.py COM5 bootloader  enter the ROM bootloader (target 0,
-                                              heater at or below 50 °C)
+                                              heater at or below 50 °C). This
+                                              ERASES the application: the board
+                                              stays in the ROM, also across
+                                              power cycles, until reflashed
+                                              (tools/link_flash.py).
 
 Exit code 0 on success, 1 on a timeout, a Modbus exception reply or any
 other error, 2 on bad arguments.
@@ -64,6 +68,14 @@ class ProbeError(Exception):
     pass
 
 
+class ExceptionReply(ProbeError):
+    """The board answered with a Modbus exception response (it is alive and refused)."""
+
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
 def temp_text(word):
     if word == 0x8000:
         return "n/a"
@@ -97,7 +109,7 @@ def decode(name, word, regs):
 
 
 class Link:
-    def __init__(self, port, baud, timeout, trace):
+    def __init__(self, port, baud, timeout, trace, retries=None):
         try:
             from pymodbus.client import ModbusSerialClient
         except ImportError as exc:
@@ -113,8 +125,12 @@ class Link:
             except ImportError:
                 print("(this pymodbus cannot log frames)", file=sys.stderr)
         # RTU framing is the default for ModbusSerialClient in pymodbus 3.x.
+        # retries=None keeps the pymodbus default (3 resends on a timeout);
+        # retries=0 sends each request exactly once (needed for 0xB007).
+        extra = {} if retries is None else {"retries": retries}
         self.client = ModbusSerialClient(
-            port=port, baudrate=baud, bytesize=8, parity="N", stopbits=1, timeout=timeout
+            port=port, baudrate=baud, bytesize=8, parity="N", stopbits=1, timeout=timeout,
+            **extra
         )
         # pymodbus renamed the unit keyword from slave= to device_id= during 3.x.
         params = inspect.signature(self.client.read_input_registers).parameters
@@ -132,8 +148,9 @@ class Link:
         if rr.isError():
             code = getattr(rr, "exception_code", None)
             if code is not None:
-                raise ProbeError(
-                    f"{what}: Modbus exception 0x{code:02X} ({MODBUS_EXCEPTIONS.get(code, '?')})"
+                raise ExceptionReply(
+                    f"{what}: Modbus exception 0x{code:02X} ({MODBUS_EXCEPTIONS.get(code, '?')})",
+                    code,
                 )
             raise ProbeError(f"{what}: {rr} (timeout or bad reply)")
         return rr
@@ -189,15 +206,40 @@ def cmd_clear(link, code):
     print("clear accepted; the heater resets into a normal boot")
 
 
+BOOTLOADER_WARNING = (
+    "warning: this ERASES the application. The board stays in the ROM bootloader\n"
+    "(also across power cycles) until a flash succeeds: run tools/link_flash.py\n"
+    "without --enter next."
+)
+
+
 def cmd_bootloader(link):
+    """Write 0xB007 once. The link must have been opened with retries=0.
+
+    After the board accepts the write it resets into the ROM bootloader at 8E1,
+    so nothing more may be sent at 8N1. The diagnostic reads below run only
+    when the board answered with a Modbus exception (refused, still in the
+    application); on a timeout or a bad reply they are skipped, because the
+    board may already be in the ROM and further 8N1 frames upset its autobaud.
+    """
+    print(BOOTLOADER_WARNING, file=sys.stderr, flush=True)
     try:
         link.write(CONTROL_BASE + 2, 0xB007)
-    except ProbeError:
-        target = link.read(False, 0x0C, 1)[0]
-        heater = link.read(False, 0x0A, 1)[0]
-        print(f"bootloader refused: air_target {temp_text(target)}, "
-              f"heater_temp {temp_text(heater)} (needs target 0 and heater <= 50 °C)")
+    except ExceptionReply:
+        try:
+            target = link.read(False, 0x0C, 1)[0]
+            heater = link.read(False, 0x0A, 1)[0]
+            print(f"bootloader refused: air_target {temp_text(target)}, "
+                  f"heater_temp {temp_text(heater)} (needs target 0 and heater <= 50 °C)")
+        except Exception as exc:
+            print(f"bootloader refused (could not read the readings: {exc})")
         raise
+    except Exception as exc:  # timeout, bad frame or serial error: state unknown
+        raise ProbeError(
+            f"bootloader: no usable reply ({exc}). The write was sent once and is not "
+            "repeated. The board may be in the ROM bootloader: try tools/link_flash.py "
+            "without --enter; if it gets no sync, check the board and re-run."
+        ) from exc
     print("entering ROM bootloader; switch to 8E1 and sync with 0x7F")
 
 
@@ -221,13 +263,15 @@ def main(argv=None):
     p.add_argument("celsius", type=float)
     p = sub.add_parser("clear", help="write clear_fault with the active fault code")
     p.add_argument("code", type=fault_code, help="fault code, e.g. 7 or 0x07")
-    sub.add_parser("bootloader", help="write 0xB007 to enter the ROM bootloader")
+    sub.add_parser("bootloader",
+                   help="write 0xB007 to enter the ROM bootloader (erases the application)")
     sub.add_parser("raw", help="print all registers undecoded and log the frames")
     args = ap.parse_args(argv)
 
     link = None
     try:
-        link = Link(args.port, args.baud, args.timeout, trace=args.cmd == "raw")
+        link = Link(args.port, args.baud, args.timeout, trace=args.cmd == "raw",
+                    retries=0 if args.cmd == "bootloader" else None)
         if args.cmd == "read":
             cmd_read(link, decoded=True)
         elif args.cmd == "raw":
