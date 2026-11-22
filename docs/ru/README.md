@@ -219,6 +219,8 @@ Modbus RTU, адрес slave 1, 115200 бод, 8N1. Поддерживаются
 
 При успехе плата стирает сохранённую ошибку, проверяет, что страница ошибки читается как стёртая, отвечает и перезапускается; после перезапуска уставка равна 0, а `last_clear_result` равен 1. Удержание MODE при включении по-прежнему сбрасывает ошибку локально.
 
+Ошибка `0x01` в сборке UART: после начала нагрева (уставка меняется с 0 на значение) воздух должен прогреться на 1 °C за 30 мин. Смена уставки во время нагрева не перезапускает эту проверку. Если позже воздух опускается более чем на 5 °C ниже своего максимума, проверка начинается заново. Камера, которая вышла на плато ниже уставки, ошибку не вызывает.
+
 Заметки для стороны Remote:
 
 - Сбрасывайте одиночной записью регистра (функция 06). Запись FC 10, захватывающая `0x0101` и следующие регистры, может сбросить ошибку и перезапустить плату, даже если ответом пришло исключение.
@@ -322,7 +324,7 @@ python tools/link_probe.py COM5 raw         # регистры без расши
 
 | Code  | Description                               | LED3 | LED2 | LED1  |
 |-------|-------------------------------------------|------|------|-------|
-| 0x01  | Air failed to reach target in time        |![LED OFF](../img/ball_gifs/black_ball.gif)  |![LED OFF](../img/ball_gifs/black_ball.gif) |![LED 10Hz](../img/ball_gifs/blinking_ball_10hz.gif)  |
+| 0x01  | Air failed to reach target in time (UART build: the air did not warm after heating started, or fell and did not recover) |![LED OFF](../img/ball_gifs/black_ball.gif)  |![LED OFF](../img/ball_gifs/black_ball.gif) |![LED 10Hz](../img/ball_gifs/blinking_ball_10hz.gif)  |
 | 0x02  | Heater not responding                     |![LED OFF](../img/ball_gifs/black_ball.gif) |![LED 10Hz](../img/ball_gifs/blinking_ball_10hz.gif)  |![LED OFF](../img/ball_gifs/black_ball.gif)  |
 | 0x03  | Manual shutdown (unused)                  |![LED OFF](../img/ball_gifs/black_ball.gif)  |![LED 10Hz](../img/ball_gifs/blinking_ball_10hz.gif)  |![LED 10Hz](../img/ball_gifs/blinking_ball_10hz.gif)  |
 | 0x04  | Air thermistor disconnected                |![LED 10Hz](../img/ball_gifs/blinking_ball_10hz.gif) |![LED OFF](../img/ball_gifs/black_ball.gif) |![LED OFF](../img/ball_gifs/black_ball.gif)   |

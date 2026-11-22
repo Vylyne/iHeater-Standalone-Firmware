@@ -6,6 +6,7 @@ Changelog
 - Link hold after 3 s of silence; 60 s later (63 s after the last frame) the target drops to 0 (not a fault)
 - A remote clear is replied to only after the fault page is erased and verified; if the erase fails the reply is exception 0x04, the board stays in the fault and the clear is spent
 - Bench tool `tools/link_probe.py`; see the README section "Working with iHeater Remote (UART build)"
+- UART build: fault 0x01 now checks the air warm-up only: after heating starts (target 0 to a value) the air must rise 1 °C within 30 min; changing the target while heating does not restart the check; a fall of more than 5 °C below the air's peak restarts it; a chamber that levels off below target no longer faults
 
 **v0.5.0**
 - New build `iheater_rev1_1_pulse` for pairing with the ESP-based iHeater-link module
