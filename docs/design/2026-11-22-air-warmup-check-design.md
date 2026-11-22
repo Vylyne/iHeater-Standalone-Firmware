@@ -1,6 +1,6 @@
 # Air warm-up check (UART build) — design
 
-Status: draft, awaiting approval.
+Status: approved.
 
 ## Why
 

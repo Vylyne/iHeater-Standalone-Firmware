@@ -29,6 +29,7 @@
 #include "ema_filter.h"
 #include "pulse_input.h"
 #if INPUT_MODE == INPUT_MODE_UART
+#include "air_watch.h"
 #include "link_app.h"
 #include "link_uart.h"
 #endif
@@ -150,6 +151,10 @@ uint8_t last_mode = MODE_0;
 uint32_t air_target_timer = 0;
 bool air_target_tracking = false;
 bool was_mode_zero = true;
+
+#if INPUT_MODE == INPUT_MODE_UART
+static AirWatch air_watch;
+#endif
 
 bool air_fault = false;
 bool air_warming_up = false;
@@ -339,6 +344,7 @@ int main(void)
 #if INPUT_MODE == INPUT_MODE_UART
   // Requests that arrived during the boot sequence are stale; never apply them late.
   link_uart_flush();
+  air_watch_init(&air_watch);
 #endif
 
   /* USER CODE END 2 */
@@ -567,6 +573,12 @@ int main(void)
       NVIC_SystemReset();
     }
 
+#if INPUT_MODE == INPUT_MODE_UART
+    if (air_watch_tick(&air_watch, LinkApp_AirTarget(), air_temp, HAL_GetTick()))
+    {
+      air_fault = true;
+    }
+#else
     if (!air_fault && mode != MODE_TEMP_0)
     {
       //* No tracking if temperature is already at target
@@ -601,6 +613,7 @@ int main(void)
     {
       air_warming_up = false;
     }
+#endif
 
     if (air_fault)
     {

@@ -212,6 +212,8 @@ The target register `0x0100` accepts 0 (off) or a value from 45 to 85 °C (`LINK
 | `0x08` | Link lost | yes |
 | `0xFF` | Unknown | no |
 
+In the UART build, fault `0x01` is checked once per target change: after a new target the air must rise 1 °C within 30 min, and a chamber that levels off below the target no longer faults.
+
 The table is the `FAULT_TABLE` in `config.h`. A fault stays latched until it is cleared. To clear it remotely, write the active fault code to holding register `0x0101`. The write succeeds only if all of these hold:
 
 - the code equals the active fault and that fault is marked "yes" above;
