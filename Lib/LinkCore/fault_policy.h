@@ -27,6 +27,10 @@ bool fault_remote_clearable(uint8_t code);
  * least LINK_CLEAR_MARGIN below the overheat limits. */
 bool fault_readings_safe(float air_c, float heater_c);
 
+/* True when entering the ROM bootloader is safe: target_c == 0, both
+ * readings finite and above MIN_AIR_TEMP / MIN_TEMP, heater_c <= BOOTLOADER_SAFE_TEMP. */
+bool fault_bootloader_allowed(float target_c, float air_c, float heater_c);
+
 void safe_tracker_init(SafeTracker *t);
 /* Call on every service pass, whether or not a frame arrived: the tracker only
  * measures continuity if it sees every reading, and a gap in calls would let a

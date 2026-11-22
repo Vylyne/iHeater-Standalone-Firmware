@@ -193,11 +193,51 @@ static void test_clear_write(void)
     TEST_ASSERT_EQUAL_UINT16(0, rd_hold(0x0101));
 }
 
-static void test_bootloader_reserved(void)
+static void boot_fill(void)
 {
-    memset(&R, 0, sizeof R);
-    TEST_ASSERT_EQUAL_UINT8(MODBUS_EX_ILLEGAL_ADDRESS, link_regs_write_holding(&R, 0x0102, LINK_BOOTLOADER_MAGIC));
+    fill();
+    R.snap.air_target_c = 0.0f;
+    R.snap.air_c = 25.0f;
+    R.snap.heater_c = 40.0f;
+    R.snap.active_fault = 0;
+}
+
+static void test_bootloader_magic_accepted(void)
+{
+    boot_fill();
+    TEST_ASSERT_EQUAL_UINT8(0, link_regs_write_holding(&R, 0x0102, LINK_BOOTLOADER_MAGIC));
+    TEST_ASSERT_TRUE(R.cmd.bootloader_approved);
     TEST_ASSERT_EQUAL_UINT16(0, rd_hold(0x0102));
+}
+
+static void test_bootloader_wrong_value(void)
+{
+    const uint16_t bad[] = {0, 1, 0xB006};
+    for (unsigned i = 0; i < 3; i++) {
+        boot_fill();
+        TEST_ASSERT_EQUAL_UINT8(MODBUS_EX_ILLEGAL_VALUE, link_regs_write_holding(&R, 0x0102, bad[i]));
+        TEST_ASSERT_FALSE(R.cmd.bootloader_approved);
+    }
+}
+
+static void test_bootloader_refused_by_gate(void)
+{
+    boot_fill();
+    R.snap.air_target_c = 53.0f;
+    TEST_ASSERT_EQUAL_UINT8(MODBUS_EX_ILLEGAL_ADDRESS, link_regs_write_holding(&R, 0x0102, LINK_BOOTLOADER_MAGIC));
+    TEST_ASSERT_FALSE(R.cmd.bootloader_approved);
+    boot_fill();
+    R.snap.heater_c = 51.0f;
+    TEST_ASSERT_EQUAL_UINT8(MODBUS_EX_ILLEGAL_ADDRESS, link_regs_write_holding(&R, 0x0102, LINK_BOOTLOADER_MAGIC));
+    TEST_ASSERT_FALSE(R.cmd.bootloader_approved);
+}
+
+static void test_bootloader_allowed_in_fault(void)
+{
+    boot_fill();
+    R.snap.active_fault = 0x06;
+    TEST_ASSERT_EQUAL_UINT8(0, link_regs_write_holding(&R, 0x0102, LINK_BOOTLOADER_MAGIC));
+    TEST_ASSERT_TRUE(R.cmd.bootloader_approved);
 }
 
 static void test_reset_cause(void)
@@ -220,7 +260,10 @@ int main(void)
     RUN_TEST(test_target_write);
     RUN_TEST(test_target_refused_in_fault);
     RUN_TEST(test_clear_write);
-    RUN_TEST(test_bootloader_reserved);
+    RUN_TEST(test_bootloader_magic_accepted);
+    RUN_TEST(test_bootloader_wrong_value);
+    RUN_TEST(test_bootloader_refused_by_gate);
+    RUN_TEST(test_bootloader_allowed_in_fault);
     RUN_TEST(test_reset_cause);
     return UNITY_END();
 }

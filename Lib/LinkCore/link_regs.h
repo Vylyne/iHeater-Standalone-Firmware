@@ -15,7 +15,7 @@ typedef struct {
     uint16_t link_loss_count, hold_remaining_s;
 } LinkSnapshot;
 
-typedef struct { bool target_written; uint16_t target_c10; bool clear_approved; } LinkCommands;
+typedef struct { bool target_written; uint16_t target_c10; bool clear_approved; bool bootloader_approved; } LinkCommands;
 
 typedef struct { LinkSnapshot snap; LinkCommands cmd; } LinkRegs;
 

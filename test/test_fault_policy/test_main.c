@@ -77,6 +77,31 @@ static void test_evaluate_order(void)
     TEST_ASSERT_EQUAL_INT(CLEAR_OK, fault_evaluate_clear(7, 7, 1, true));
 }
 
+static void test_gate_ok(void)
+{
+    TEST_ASSERT_TRUE(fault_bootloader_allowed(0.0f, 25.0f, 40.0f));
+}
+
+static void test_gate_target_nonzero(void)
+{
+    TEST_ASSERT_FALSE(fault_bootloader_allowed(53.0f, 25.0f, 40.0f));
+}
+
+static void test_gate_heater_edge(void)
+{
+    TEST_ASSERT_TRUE(fault_bootloader_allowed(0.0f, 25.0f, BOOTLOADER_SAFE_TEMP));
+    TEST_ASSERT_FALSE(fault_bootloader_allowed(0.0f, 25.0f, BOOTLOADER_SAFE_TEMP + 0.1f));
+}
+
+static void test_gate_invalid_readings(void)
+{
+    TEST_ASSERT_FALSE(fault_bootloader_allowed(0.0f, NAN, 40.0f));
+    TEST_ASSERT_FALSE(fault_bootloader_allowed(0.0f, 25.0f, NAN));
+    TEST_ASSERT_FALSE(fault_bootloader_allowed(0.0f, (float)MIN_AIR_TEMP, 40.0f));
+    TEST_ASSERT_FALSE(fault_bootloader_allowed(0.0f, 25.0f, (float)MIN_TEMP));
+    TEST_ASSERT_FALSE(fault_bootloader_allowed(0.0f, 25.0f, INFINITY));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -87,5 +112,9 @@ int main(void)
     RUN_TEST(test_tracker_needs_5s);
     RUN_TEST(test_tracker_wraps);
     RUN_TEST(test_evaluate_order);
+    RUN_TEST(test_gate_ok);
+    RUN_TEST(test_gate_target_nonzero);
+    RUN_TEST(test_gate_heater_edge);
+    RUN_TEST(test_gate_invalid_readings);
     return UNITY_END();
 }

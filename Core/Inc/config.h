@@ -120,6 +120,7 @@ enum Mode
 #define LINK_CLEAR_SAFE_MS 5000U          // Readings must stay safe this long before a remote clear.
 #define LINK_REMOTE_CLEARS 3U             // Remote clears allowed per power cycle.
 #define LINK_BOOTLOADER_MAGIC 0xB007U     // Magic value that requests a jump to the bootloader.
+#define BOOTLOADER_SAFE_TEMP 50.0f        // Bootloader entry needs the heater at or below this (°C): the ROM bootloader cannot run the fan.
 #define LINK_RX_BUF 64U
 #define LINK_TX_BUF 64U
 

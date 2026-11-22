@@ -125,6 +125,12 @@ uint8_t link_regs_write_holding(void *ctx, uint16_t addr, uint16_t value)
         r->cmd.clear_approved = true;
         return 0;
     }
+    case 0x0102:
+        if (value != LINK_BOOTLOADER_MAGIC) return MODBUS_EX_ILLEGAL_VALUE;
+        if (!fault_bootloader_allowed(r->snap.air_target_c, r->snap.air_c, r->snap.heater_c))
+            return MODBUS_EX_ILLEGAL_ADDRESS;
+        r->cmd.bootloader_approved = true;
+        return 0;
     default:
         return MODBUS_EX_ILLEGAL_ADDRESS;
     }

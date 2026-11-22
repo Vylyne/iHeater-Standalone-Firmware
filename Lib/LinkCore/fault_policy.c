@@ -28,6 +28,14 @@ bool fault_readings_safe(float air_c, float heater_c)
     return true;
 }
 
+bool fault_bootloader_allowed(float target_c, float air_c, float heater_c)
+{
+    if (!isfinite(target_c) || !isfinite(air_c) || !isfinite(heater_c)) return false;
+    if (target_c != 0.0f) return false;
+    if (air_c <= (float)MIN_AIR_TEMP || heater_c <= (float)MIN_TEMP) return false;
+    return heater_c <= BOOTLOADER_SAFE_TEMP;
+}
+
 void safe_tracker_init(SafeTracker *t)
 {
     t->safe = false;
