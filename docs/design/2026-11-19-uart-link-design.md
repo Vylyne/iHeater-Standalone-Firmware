@@ -150,7 +150,7 @@ Control block, from 0x0100:
 |---|---|---|
 | 0x0100 | `air_target_cmd` | write: 0 = off, else `min_target`..`max_air_target` (tenths). Out of range → exception 0x03. Read: same as `air_target`. Rejected with 0x02 while a fault is latched. |
 | 0x0101 | `clear_fault` | write the fault code being cleared (must equal `active_fault`). See "Faults". Reads 0. |
-| 0x0102 | `enter_bootloader` | write `0xB007` → if the cool-down gate passes (`air_target` is 0, both heater and air readings valid, heater at or below `BOOTLOADER_SAFE_TEMP`, 50 °C), heater off, reply, reset and jump to the ROM bootloader; otherwise exception 0x02. Any other value: exception 0x03. Allowed while a fault is latched. See `2026-11-22-bootloader-entry-design.md`. Reads 0. |
+| 0x0102 | `enter_bootloader` | write `0xB007` → if the cool-down gate passes (`air_target` is 0, both heater and air readings valid, heater at or below `BOOTLOADER_SAFE_TEMP`, 50 °C), heater off, reply, reset, then erase flash page 0 and jump to the ROM bootloader (**the application is erased**: the board stays in the ROM, also across power cycles, until it is reflashed); otherwise exception 0x02. Any other value: exception 0x03. Allowed while a fault is latched. See `2026-11-22-bootloader-entry-design.md`. Reads 0. |
 
 Settings block, from 0x0200. Read-only in v1: writes return exception 0x02.
 Values are the compiled-in `config.h` constants.
