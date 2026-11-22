@@ -51,7 +51,7 @@ The native tests cannot cover the chip. Bench-check changes to:
 
 Use these:
 
-- `tools/link_probe.py` (pymodbus 3.x + pyserial)
+- `tools/link_probe.py` (pymodbus 3.8+ and pyserial)
 - `Testing protocol.md` (fault scenarios, in Russian)
 
 ## Docs

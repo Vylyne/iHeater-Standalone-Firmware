@@ -230,7 +230,7 @@ Notes for the Remote side:
 
 #### Bench probe
 
-`tools/link_probe.py` needs Python with `pymodbus` 3.x and `pyserial` (`pip install "pymodbus>=3,<4" pyserial`):
+`tools/link_probe.py` needs Python with `pymodbus` 3.8 or newer (3.x) and `pyserial` (`pip install "pymodbus>=3.8,<4" pyserial`):
 
 ```
 python tools/link_probe.py COM5 read        # all registers, decoded
@@ -248,12 +248,12 @@ Writing `0xB007` to holding register `0x0102` makes the board reply, reset and e
 - **Writing `0xB007` erases the application.** On this chip the ROM bootloader only stays resident if the first flash page is empty, so the board erases page 0 before it jumps. From then on it stays in the ROM bootloader, also across power cycles, until a flash succeeds.
 - **Cool-down rule:** the write is accepted only when the air target is 0, both thermistors read valid and the heater is at or below 50 °C. Otherwise the reply is exception 0x02; any other value gives 0x03. The ROM bootloader cannot run the fan, so write target 0 first and poll the heater temperature. The write is allowed while a fault is latched.
 - **A latched fault survives a reflash.** The fault page is never erased, so after the update the board boots back into the fault.
-- **Erase pages 0–29 only** (never mass erase). Pages 30 and 31 hold the calibration and the stored fault code, and only the flasher's discipline protects them. Write the first 256 bytes (word 0) last, so a power loss mid-flash still leaves a board that boots into the ROM.
+- **Erase pages 0–29 only** (never mass erase). Pages 30 and 31 hold the calibration and the stored fault code, and only the flasher's discipline protects them. Write the first 256 bytes last (bytes 4–255 first, then word 0 alone as a 4-byte write, each verified), so a power loss mid-flash still leaves a board that boots into the ROM.
 - **Send `0xB007` once** and nothing more at 8N1 after the reply: the ROM runs at 8E1 and stray frames can upset its baud-rate detection.
 - **Flashing a non-UART build loses the link.** Getting it back needs a power cycle and then the BOOT button.
-- **Recovery.** If `link_flash.py` gets no sync reply and the board is still running its firmware, run it again with `--enter`. If the board was power-cycled in the middle of a flash (so it has no firmware and sits in the ROM), run it without `--enter`; an already-synced ROM answers the repeated sync byte with NACK, which is fine. If the ROM was left in the middle of a command, for example by a timeout part-way through a write, it may need a power cycle.
+- **Recovery.** If `link_flash.py` gets no sync reply, run `link_probe.py COM5 read`. If it answers, the board is still running its firmware: run the flasher again with `--enter`. If it does not answer, run the flasher without `--enter`. The same applies if the board was power-cycled in the middle of a flash (no firmware, so it sits in the ROM); then run it without `--enter`; an already-synced ROM answers the repeated sync byte with NACK, which is fine. If the ROM was left in the middle of a command, for example by a timeout part-way through a write, it may need a power cycle.
 
-The reference flasher `tools/link_flash.py` needs `pyserial` (and `pymodbus` for `--enter`):
+The reference flasher `tools/link_flash.py` needs `pyserial` (and `pymodbus` 3.8 or newer for `--enter`):
 
 ```
 python tools/link_flash.py COM5 firmware.bin --enter   # cool down, enter the bootloader, erase, write, verify, start
@@ -261,7 +261,9 @@ python tools/link_flash.py COM5 firmware.bin           # board already in the bo
 python tools/link_probe.py COM5 bootloader             # only enter the bootloader (erases the application)
 ```
 
-`--enter` cools down first: it writes air target 0 and polls the heater every 5 s until it reads 50 °C or less. `--cool-timeout SECONDS` (default 1800) sets how long it waits before giving up.
+`--enter` cools down first: it reads the air target, writes 0 only if needed, and polls the heater every 5 s until it reads 50 °C or less. `--cool-timeout SECONDS` (default 1800) sets how long it waits before giving up. It writes target 0 only when the target is not 0 already, because a board with a latched fault refuses target writes (and already holds target 0); if a needed write is refused, the flasher reports the active fault and stops.
+
+After a recovery flash without `--enter`, the board may keep booting the ROM bootloader until it is power-cycled (on this chip the empty flag may refresh only at power-on). If Modbus does not answer after the flash, power-cycle the board; do not reflash.
 
 It refuses an image that is empty, over 30720 bytes, or has a bad stack pointer or reset vector. The exit code is 0 on success, 1 on a failure at run time (NACK, timeout, no sync, the board refused entry, the cool-down timed out), and 2 on bad arguments or an image refused before anything was sent to the board.
 
