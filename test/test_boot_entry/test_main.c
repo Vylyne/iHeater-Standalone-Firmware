@@ -20,6 +20,7 @@ static void test_boot_decision_normal_boot(void)
 static void test_boot_decision_enter(void)
 {
     TEST_ASSERT_EQUAL_INT(BOOT_ENTER_ROM, boot_entry_decide(F, NF, SFT, 0));
+    TEST_ASSERT_EQUAL_INT(BOOT_ENTER_ROM, boot_entry_decide(F, NF, SFT | PIN, 0));
 }
 
 static void test_boot_decision_needs_all_three(void)
@@ -32,6 +33,7 @@ static void test_boot_decision_needs_all_three(void)
 static void test_boot_decision_go_return_resets(void)
 {
     TEST_ASSERT_EQUAL_INT(BOOT_RESET, boot_entry_decide(0, 0, 0, 0));
+    TEST_ASSERT_EQUAL_INT(BOOT_RESET, boot_entry_decide(F, NF, 0, 0));
     TEST_ASSERT_EQUAL_INT(BOOT_RESET, boot_entry_decide(0, 0, SFT, 1));
     TEST_ASSERT_EQUAL_INT(BOOT_RESET, boot_entry_decide(F, NF, SFT, 1));
 }

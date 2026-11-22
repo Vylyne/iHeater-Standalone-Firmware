@@ -100,6 +100,8 @@ static void test_gate_invalid_readings(void)
     TEST_ASSERT_FALSE(fault_bootloader_allowed(0.0f, (float)MIN_AIR_TEMP, 40.0f));
     TEST_ASSERT_FALSE(fault_bootloader_allowed(0.0f, 25.0f, (float)MIN_TEMP));
     TEST_ASSERT_FALSE(fault_bootloader_allowed(0.0f, 25.0f, INFINITY));
+    TEST_ASSERT_FALSE(fault_bootloader_allowed(NAN, 25.0f, 40.0f));
+    TEST_ASSERT_FALSE(fault_bootloader_allowed(INFINITY, 25.0f, 40.0f));
 }
 
 int main(void)

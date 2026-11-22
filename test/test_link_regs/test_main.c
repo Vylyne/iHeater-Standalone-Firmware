@@ -220,6 +220,14 @@ static void test_bootloader_wrong_value(void)
     }
 }
 
+static void test_bootloader_value_check_before_gate(void)
+{
+    boot_fill();
+    R.snap.air_target_c = 53.0f;
+    TEST_ASSERT_EQUAL_UINT8(MODBUS_EX_ILLEGAL_VALUE, link_regs_write_holding(&R, 0x0102, 1));
+    TEST_ASSERT_FALSE(R.cmd.bootloader_approved);
+}
+
 static void test_bootloader_refused_by_gate(void)
 {
     boot_fill();
@@ -262,6 +270,7 @@ int main(void)
     RUN_TEST(test_clear_write);
     RUN_TEST(test_bootloader_magic_accepted);
     RUN_TEST(test_bootloader_wrong_value);
+    RUN_TEST(test_bootloader_value_check_before_gate);
     RUN_TEST(test_bootloader_refused_by_gate);
     RUN_TEST(test_bootloader_allowed_in_fault);
     RUN_TEST(test_reset_cause);
