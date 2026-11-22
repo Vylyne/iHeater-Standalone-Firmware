@@ -105,6 +105,10 @@ class Bootloader:
             reply = self.ser.read(1)
             if reply and reply[0] == ACK:
                 return
+            if reply and reply[0] == NACK:
+                # An already-synced ROM NACKs a repeated 0x7F; Get confirms it.
+                print("sync: ROM already synced (NACK); continuing")
+                return
             time.sleep(gap)
         raise FlashError(f"sync: no ACK after {tries} tries")
 

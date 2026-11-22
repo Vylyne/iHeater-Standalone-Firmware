@@ -249,7 +249,7 @@ Writing `0xB007` to holding register `0x0102` makes the board reply, reset and e
 - **A latched fault survives a reflash.** The fault page is never erased, so after the update the board boots back into the fault.
 - **Erase pages 0–29 only** (never mass erase). Pages 30 and 31 hold the calibration and the stored fault code.
 - **Flashing a non-UART build loses the link.** Getting it back needs the BOOT button.
-- If a flash fails, the board stays in the ROM bootloader with the heater and fan off. Retry from the sync, or power-cycle it.
+- If a flash fails, the board stays in the ROM bootloader with the heater and fan off. Re-run the flasher (an already-synced ROM answers the repeated sync byte with NACK, which is fine). If the ROM was left in the middle of a command, for example by a timeout part-way through a write, it may need a power cycle.
 
 The reference flasher `tools/link_flash.py` needs `pyserial` (and `pymodbus` for `--enter`):
 
