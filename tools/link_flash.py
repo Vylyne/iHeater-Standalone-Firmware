@@ -164,6 +164,7 @@ def flash(ser, data):
     bl = Bootloader(ser)
     print("sync ...", flush=True)
     bl.sync()
+    ser.reset_input_buffer()  # drop a late second sync reply before Get
     version, cmds = bl.get()
     print(f"bootloader version {version >> 4}.{version & 0xF}")
     if CMD_EXT_ERASE in cmds:
