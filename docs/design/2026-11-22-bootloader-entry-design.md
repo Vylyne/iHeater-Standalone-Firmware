@@ -31,6 +31,7 @@ When the Remote writes `0xB007` to 0x0102 and the board is cool, the board enter
 
 - On TSSOP20, the ROM bootloader runs USART1 on pins 17/18, the same pins as the link and USB DFU. It uses 8E1 and finds the baud rate from a `0x7F` sync byte.
 - System memory starts at 0x1FFFC400. With `SYSCFG_CFGR1.MEM_MODE = 01`, it is also mapped at 0x00000000. The jump reads the stack pointer and reset vector from there.
+- **Empty check (found in final review).** On STM32F04x a jump from user code into the ROM goes straight back to user flash unless the first word of flash (0x08000000) is erased at the moment of the jump. So the firmware erases page 0 before it jumps. With page 0 erased and BOOT0 low, the chip also boots into the ROM after a power cycle, which makes an interrupted flash retryable over the link.
 - Cortex-M0 has no VTOR. After Go, the new firmware starts with system memory still mapped at 0, so its interrupts would use the ROM's vector table. Startup must fix this.
 
 ## Design
@@ -66,7 +67,8 @@ When the Remote writes `0xB007` to 0x0102 and the board is cool, the board enter
 4. To jump:
    - Clear the flag and the `RCC->CSR` reset flags.
    - Drive PA1 (heater) and PA2 (fan) low as push-pull outputs. GPIO state carries into the ROM, so the heater pin doesn't float for the whole flash.
-   - Set `MEM_MODE = 01`, load MSP from 0x00000000, and branch to the vector at 0x00000004.
+   - From a function that runs from RAM (`.RamFunc`, no calls into flash): erase flash page 0 (0x08000000) with direct FLASH register access, set `MEM_MODE = 01`, load MSP from 0x1FFFC400 and branch to the vector at 0x1FFFC404.
+   - From the erase on, the application is gone until it is reflashed. That is the price of no-touch entry on this chip (owner's choice, 2026-11-22).
 5. Otherwise, return and boot as today.
 
 ### Flasher contract (for the Remote and `tools/link_flash.py`)
@@ -75,14 +77,19 @@ When the Remote writes `0xB007` to 0x0102 and the board is cool, the board enter
 2. Switch the UART to 8E1. After about 100 ms, send `0x7F` and expect ACK `0x79`. Retry the sync for a few seconds.
 3. Erase only the pages the image needs, with Extended Erase page numbers, never mass erase. Page 29 (0x08007400) is the last one allowed. Pages 30 and 31 hold NVS calibration and the latched fault, and must survive.
 4. Write, then read back and verify. Never send the write-protect, read-protect or option-byte commands.
-5. Go to 0x08000000. The new firmware resets once (step 2 of early boot) and then talks Modbus again.
-6. If anything fails, the board stays in the ROM, heater and fan off, until the next attempt or a power cycle. Retrying from step 2 is safe.
+5. Write the first 256 bytes (which hold word 0) last, after everything else is written and verified, then verify them. Until then word 0 stays erased, so a power loss leaves a board that boots into the ROM.
+6. Go to 0x08000000. The new firmware resets once (step 2 of early boot) and then talks Modbus again.
+7. If anything fails, the board stays in the ROM with no application, heater and fan off. Retrying from step 2 is safe. After a power cycle it boots straight into the ROM (the heater pin then floats; see bench check 3). So a Remote that gets no Modbus reply at power-up should try the ROM sync and offer a reflash.
+8. Send nothing at 8N1 after the `0xB007` reply, and never resend `0xB007` blindly: stray frames may upset the ROM's autobaud.
+
+**Trust boundary (owner's choice: entry allowed with any fault latched).** Only the flasher's discipline protects pages 30 and 31. A flasher that mass-erases, or erases page 30 or 31, wipes the latched fault and the calibration, and the board would heat again on the next target. The Remote must never send a global erase and must refuse any page above 29. AGENTS.md records this.
 
 ### Consequences the owner should accept
 
 - A latched fault survives a reflash: the fault page is never erased. After the flash, the board boots back into the fault loop.
 - The ROM bootloader uses some RAM, which may overwrite the `.noinit` clear counter. If the magic is lost, the counter re-arms to 3, the same as after a power cycle.
-- Flashing a non-UART build over the link loses the link. Getting it back needs the BOOT button. The Remote should refuse an image that isn't a UART build; how it tells is left to the Remote.
+- Writing `0xB007` is destructive: the application is erased before the flash starts.
+- Flashing a non-UART build over the link loses the link. Getting it back needs a power cycle and then the BOOT button. The Remote should refuse an image that isn't a UART build; how it tells is left to the Remote.
 
 ## Tests (native)
 
@@ -91,9 +98,10 @@ When the Remote writes `0xB007` to 0x0102 and the board is cool, the board enter
 
 ## Bench checks (owner)
 
-1. First, with `tools/link_flash.py` from a PC through a USB-UART on the link wires: entry, sync, page erase, write, verify, Go. Confirm the ROM really talks on pins 17/18 with TX and RX the same way round as the link. This is the main open risk.
+1. First, with `tools/link_flash.py` from a PC through a USB-UART on the link wires: entry, the ROM stays resident after the jump (empty check), sync, page erase, write, verify, Go. Confirm the ROM really talks on pins 17/18 with TX and RX the same way round as the link. This is the main open risk.
 2. NVS calibration and a latched fault both survive a reflash.
-3. The heater pin stays low during the flash: no triac conduction and the element doesn't warm.
+3. The heater pin stays low during the flash: no triac conduction and the element doesn't warm. Also power-cycle a board left in the ROM (page 0 erased): it must boot into the ROM, and with PA1 floating the triac must not conduct.
+5. Interrupt a flash (unplug mid-write), power-cycle, and recover with `link_flash.py` without `--enter`.
 4. The write is refused with the heater above 50 °C, with a target set, and with a thermistor unplugged.
 
 ## Docs
