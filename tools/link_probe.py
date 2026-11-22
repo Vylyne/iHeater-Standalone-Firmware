@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Bench probe for the iHeater UART build (Modbus RTU over USART1).
 
-Needs pymodbus 3.x and pyserial:  pip install "pymodbus>=3,<4" pyserial
+Needs pymodbus 3.8 or newer (3.x) and pyserial:
+  pip install "pymodbus>=3.8,<4" pyserial
 
 Usage:
   python tools/link_probe.py COM5 read        all registers, decoded
@@ -108,6 +109,24 @@ def decode(name, word, regs):
     return str(word)
 
 
+MIN_PYMODBUS = (3, 8)  # retries=0 (send once) is only verified on the 3.8+ transaction code
+
+
+def check_pymodbus_version():
+    import pymodbus
+
+    version = getattr(pymodbus, "__version__", "0")
+    try:
+        parts = tuple(int(x) for x in version.split(".")[:2])
+    except ValueError:
+        parts = (0, 0)
+    if parts < MIN_PYMODBUS or parts[0] >= 4:
+        raise ProbeError(
+            f"pymodbus {version} is not supported; need 3.8 or newer in the 3.x series "
+            '(pip install "pymodbus>=3.8,<4" pyserial)'
+        )
+
+
 class Link:
     def __init__(self, port, baud, timeout, trace, retries=None):
         try:
@@ -115,8 +134,9 @@ class Link:
         except ImportError as exc:
             raise ProbeError(
                 f"pymodbus 3.x is not installed ({exc}); "
-                'run: pip install "pymodbus>=3,<4" pyserial'
+                'run: pip install "pymodbus>=3.8,<4" pyserial'
             ) from exc
+        check_pymodbus_version()
         if trace:
             try:
                 from pymodbus import pymodbus_apply_logging_config

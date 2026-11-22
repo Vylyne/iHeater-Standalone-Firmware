@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Reference flasher for the iHeater UART build (STM32 ROM bootloader, AN3155).
 
-Needs pyserial; --enter also needs pymodbus 3.x:
-  pip install "pymodbus>=3,<4" pyserial
+Needs pyserial; --enter also needs pymodbus 3.8 or newer (3.x):
+  pip install "pymodbus>=3.8,<4" pyserial
 
 Usage:
   python tools/link_flash.py COM5 firmware.bin [--enter] [--baud 115200]
@@ -10,16 +10,22 @@ Usage:
 WARNING: writing 0xB007 (--enter) ERASES the application. The board then stays
 in the ROM bootloader, also across power cycles, until a flash succeeds.
 
---enter first writes air target 0 and waits for the heater to read 50 °C or
-less (--cool-timeout, default 1800 s), then writes 0xB007 to register 0x0102
+--enter first reads the air target and writes 0 only if it is not 0 already (a
+latched fault refuses target writes, and the fault loop holds target 0), then
+waits for the heater to read 50 °C or less (--cool-timeout, default 1800 s),
+then writes 0xB007 to register 0x0102
 once over Modbus, and then talks to the ROM bootloader at 8E1. Without --enter
 the board must already be in the ROM bootloader (for example after an
 interrupted flash and a power cycle).
 
 Only the pages the image needs are erased (never mass erase); pages 30 and 31
 hold the calibration and the stored fault and are never touched. The first 256
-bytes (word 0) are written last, so a power loss mid-flash leaves a board that
-still boots into the ROM.
+bytes are written last: bytes 4..255 first, then word 0 alone, so a power loss
+mid-flash leaves a board that still boots into the ROM.
+
+After a flash without --enter (recovery) the board may keep booting the ROM
+until it is power-cycled; the tool says so. Power-cycle the board if Modbus
+does not answer.
 
 Exit codes:
   0  success
@@ -55,6 +61,7 @@ COOL_POLL_S = 5.0
 COOL_TIMEOUT_S = 1800.0
 HEATER_REG = 0x0A          # input register heater_temp, 0.1 °C, 0x8000 = n/a
 AIR_TARGET_REG = 0x0C      # input register air_target
+ACTIVE_FAULT_REG = 0x04    # input register active_fault
 
 
 class FlashError(Exception):
@@ -179,7 +186,7 @@ class Bootloader:
         self._address(addr, "go")
 
 
-def flash(ser, data, sync_hint=""):
+def flash(ser, data, sync_hint="", entered=True):
     bl = Bootloader(ser)
     print("sync ...", flush=True)
     try:
@@ -210,7 +217,15 @@ def flash(ser, data, sync_hint=""):
     # The first chunk holds word 0 (the stack pointer), the word the chip's
     # empty check looks at. It goes last, so until everything else is written
     # and verified a power loss leaves a board that still boots into the ROM.
-    for group, label in ((chunks[1:], "body"), (chunks[:1], "first 256 bytes")):
+    # Chunk 0 is split again: bytes 4..255, verified, then word 0 alone (a
+    # 4-byte write, verified). Write lengths stay multiples of 4 (AN3155).
+    first = chunks[0][1]
+    parts = [(off, chunk) for off, chunk in chunks[1:]]
+    stages = [(parts, "body")]
+    if len(first) > 4:
+        stages.append(([(4, first[4:])], "bytes 4..255 of the first chunk"))
+    stages.append(([(0, first[:4])], "word 0"))
+    for group, label in stages:
         for off, chunk in group:
             bl.write(FLASH_BASE + off, chunk)
         for off, chunk in group:
@@ -221,7 +236,12 @@ def flash(ser, data, sync_hint=""):
             print(f"wrote and verified the {label}")
     print(f"wrote {len(padded)} bytes, verify ok")
     bl.go(FLASH_BASE)
-    print("go 0x08000000; the board resets once, then talks Modbus again")
+    if entered:
+        print("go 0x08000000; the board resets once, then talks Modbus again")
+    else:
+        print("go 0x08000000 sent. Recovery flash: the board may keep booting the ROM "
+              "bootloader until it is power-cycled (on F04x the empty flag may refresh only "
+              "at power-on). If Modbus does not answer, power-cycle the board; do not reflash.")
 
 
 def heater_celsius(word):
@@ -232,14 +252,30 @@ def heater_celsius(word):
 
 
 def cool_down(link, timeout_s, poll_s=COOL_POLL_S, sleep=time.sleep, clock=time.monotonic):
-    """Write air target 0, then poll until the heater reads SAFE_HEATER_C or less.
+    """Make sure the air target is 0, then poll until the heater reads SAFE_HEATER_C or less.
 
-    All of this is ordinary Modbus traffic, before 0xB007 is sent."""
+    The target is written only if it is not 0 already: while a fault is
+    latched the board refuses every target write (exception 0x02), but the
+    fault loop already holds target 0. All of this is ordinary Modbus traffic,
+    before 0xB007 is sent."""
     import link_probe
 
-    link.write(link_probe.CONTROL_BASE, 0)
-    print("air target set to 0; waiting for the heater to cool to "
-          f"{SAFE_HEATER_C:.1f} °C or less", flush=True)
+    if link.read(False, AIR_TARGET_REG, 1)[0] != 0:
+        try:
+            link.write(link_probe.CONTROL_BASE, 0)
+        except link_probe.ExceptionReply as exc:
+            try:
+                fault = link.read(False, ACTIVE_FAULT_REG, 1)[0]
+                detail = f"active_fault 0x{fault:02X}"
+            except Exception:
+                detail = "active_fault unreadable"
+            raise FlashError(f"cool-down: the board refused air target 0 ({exc}; {detail}); "
+                             "it is not accepting target writes, so it cannot be cooled "
+                             "from here") from exc
+        print("air target set to 0", flush=True)
+    else:
+        print("air target is already 0", flush=True)
+    print(f"waiting for the heater to cool to {SAFE_HEATER_C:.1f} °C or less", flush=True)
     start = clock()
     while True:
         temp = heater_celsius(link.read(False, HEATER_REG, 1)[0])
@@ -315,8 +351,10 @@ def enter_bootloader(port, baud, cool_timeout, link_factory=None, poll_s=COOL_PO
         link.close()
 
 
-NO_REPLY_HINT = (". There was no reply to 0xB007 and it was not resent: check the board "
-                 "(power, wiring, fan and heater state) and re-run")
+NO_REPLY_HINT = (". There was no reply to 0xB007 and it was not resent. Check the board "
+                 "(power, wiring) and run `link_probe.py PORT read`: if it answers, the board is "
+                 "still in the application and re-running with --enter is right; if it does "
+                 "not, re-run WITHOUT --enter")
 
 
 def main(argv=None):
@@ -331,7 +369,7 @@ def main(argv=None):
     ap.add_argument("port", help="serial port, e.g. COM5 or /dev/ttyUSB0")
     ap.add_argument("image", help="firmware .bin (a UART build)")
     ap.add_argument("--enter", action="store_true",
-                    help="cool down (target 0, heater <= 50 °C), then enter the ROM "
+                    help="cool down (air target 0 if not already, heater <= 50 °C), then enter the ROM "
                          "bootloader by writing 0xB007 to 0x0102 once; erases the application")
     ap.add_argument("--cool-timeout", type=float, default=COOL_TIMEOUT_S, metavar="SECONDS",
                     help="with --enter: give up if the heater has not cooled to 50 °C within "
@@ -366,7 +404,7 @@ def main(argv=None):
         ser = serial.Serial(args.port, args.baud, bytesize=8, parity=serial.PARITY_EVEN,
                             stopbits=1, timeout=T_NORMAL)
         try:
-            flash(ser, data, sync_hint)
+            flash(ser, data, sync_hint, entered=args.enter)
         finally:
             ser.close()
     except FlashError as exc:
