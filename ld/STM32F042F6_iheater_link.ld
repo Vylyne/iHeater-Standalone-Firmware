@@ -67,6 +67,13 @@ SECTIONS
     . = ALIGN(4);
   } >FLASH
 
+  /* Build info record: fixed at image offset 0xC0, right after the 48-entry
+   * vector table, so the flasher can find it without parsing the image. */
+  .build_info :
+  {
+    KEEP(*(.build_info))
+  } >FLASH
+
   /* The program code and other data into "FLASH" Rom type memory */
   .text :
   {
@@ -190,6 +197,9 @@ SECTIONS
     . = . + _Min_Stack_Size;
     . = ALIGN(8);
   } >RAM
+
+  ASSERT(ADDR(.build_info) == ORIGIN(FLASH) + 0xC0, "build_info must start at image offset 0xC0")
+  ASSERT(SIZEOF(.build_info) == 32, "build_info must be 32 bytes")
 
   /* Remove information from the compiler libraries */
   /DISCARD/ :

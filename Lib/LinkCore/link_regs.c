@@ -10,8 +10,6 @@
 #define RCC_SFTRSTF  (1u << 28)
 #define RCC_IWDGRSTF (1u << 29)
 
-#define PROTO_VERSION 1u
-
 int16_t link_temp_c10(float c)
 {
     if (!isfinite(c)) return INT16_MIN;
