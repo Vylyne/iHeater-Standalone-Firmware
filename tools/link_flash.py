@@ -33,13 +33,15 @@ Exit codes:
      the cool-down timed out, a serial or Modbus error (the message names the
      step)
   2  bad arguments, an unreadable file, or an image refused by the checks
-     (empty, over 30720 B, bad stack pointer or reset vector); nothing was
-     sent to the board
+     (empty, over 30720 B, bad stack pointer or reset vector, a marked image
+     with a bad record, length or checksum); nothing was sent to the board
 """
 
 import argparse
 import sys
 import time
+
+import build_marker
 
 FLASH_BASE = 0x08000000
 PAGE_SIZE = 1024
@@ -69,7 +71,10 @@ class FlashError(Exception):
 
 
 def check_image(data):
-    """Raise FlashError unless data looks like a UART-build application image."""
+    """Raise FlashError unless data looks like a UART-build application image.
+
+    Returns a line to print: the version for an image with a valid build
+    record, or a warning for an image without one."""
     if not data:
         raise FlashError("image is empty")
     if len(data) > MAX_IMAGE:
@@ -82,6 +87,14 @@ def check_image(data):
         raise FlashError(f"stack pointer 0x{sp:08X} is outside 0x{RAM_BASE:08X}..0x{RAM_END:08X}")
     if not FLASH_BASE <= pc < VECTOR_END:
         raise FlashError(f"reset vector 0x{pc:08X} is outside 0x{FLASH_BASE:08X}..0x{VECTOR_END:08X}")
+    if build_marker.find_record(data) is None:
+        return "warning: this image has no checksum or version"
+    try:
+        rec = build_marker.check(data)
+    except build_marker.MarkerError as exc:
+        raise FlashError(f"build record: {exc}") from exc
+    return (f"UART build {build_marker.version_string(rec)}, "
+            f"protocol {rec.protocol_version}, checksum OK")
 
 
 def xor(data):
@@ -388,7 +401,7 @@ def main(argv=None):
         print(f"error: {exc}", file=sys.stderr)
         return 2
     try:
-        check_image(data)
+        print(check_image(data))
     except FlashError as exc:
         print(f"error: image: {exc}", file=sys.stderr)
         return 2

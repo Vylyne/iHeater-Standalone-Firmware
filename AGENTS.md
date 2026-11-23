@@ -38,6 +38,7 @@ python -m unittest discover -s tools  # tools tests (stdlib)
   - Faults fail closed.
   - Which faults the link may clear is set only by `FAULT_TABLE` in `Core/Inc/config.h`; codes above 0x0F are never remotely clearable.
 - **Bootloader entry trust boundary:** UART bootloader entry (`0xB007`) erases flash page 0 so the ROM bootloader stays resident, and is allowed with a fault latched. So the application is destroyed on entry, and the only thing that protects the latched fault (0x08007C00) and the calibration (0x08007800) is the flasher. Any flasher, the iHeater Remote included, must never mass erase and never erase or write pages 30-31 (0x08007800 and up). The `.RamFunc` erase routine in `Core/Src/link_app.c` must not call into flash (no HAL, no out-of-line helpers); check with `objdump` after changing it. See `docs/design/2026-11-22-bootloader-entry-design.md`.
+- **Build record:** the UART build carries a 32-byte record at 0xC0 (the linker script asserts its place and size). `convert_to_bin.py` fills `image_length`, `git_sha`, `flags` and `image_crc32` after linking and patches the `.elf` so `.elf` and `.bin` match. Flashers check it (`tools/build_marker.py`).
 - **Existing builds:** changes for one input mode go under `#if INPUT_MODE == ...`. The other builds must behave as before.
 - **Logic:** protocol and policy logic lives in HAL-free code under `Lib/` and gets native tests. HAL glue stays thin (`Core/Src/link_uart.c`, `Core/Src/link_app.c`).
 

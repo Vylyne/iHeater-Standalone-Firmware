@@ -10,6 +10,7 @@ from build_marker import (
     RECORD_SIZE, check, find_record, git_info, image_crc, patch,
     version_string,
 )
+from link_flash import FlashError, check_image
 
 _FMT = struct.Struct("<IHHHHHHIIIHH")
 
@@ -100,3 +101,31 @@ class BuildMarkerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LinkFlashCheckImage(unittest.TestCase):
+    def test_marked_ok(self):
+        self.assertEqual(
+            check_image(patch(make_image(), 0x1A2B3C4D, 0)),
+            "UART build v0.5.0-1a2b3c4, protocol 1, checksum OK")
+
+    def test_marked_bad_crc(self):
+        d = bytearray(patch(make_image(), 0x1A2B3C4D, 0))
+        d[0x200] ^= 1
+        with self.assertRaisesRegex(FlashError, "CRC"):
+            check_image(bytes(d))
+
+    def test_marked_pulse(self):
+        with self.assertRaisesRegex(FlashError, "build type"):
+            check_image(patch(make_image(build_type=2), 1, 0))
+
+    def test_unmarked_warns(self):
+        d = bytearray(make_image())
+        d[0xC0:0xC4] = b"\0" * 4
+        self.assertTrue(check_image(bytes(d)).startswith("warning:"))
+
+    def test_bad_sp_still_refused(self):
+        d = bytearray(patch(make_image(), 1, 0))
+        d[0:4] = (0x10000000).to_bytes(4, "little")
+        with self.assertRaisesRegex(FlashError, "stack pointer"):
+            check_image(bytes(d))
