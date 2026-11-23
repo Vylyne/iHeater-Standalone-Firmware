@@ -39,3 +39,6 @@ Release/
 Thumbs.db
 
 ___*
+# Python
+__pycache__/
+*.pyc
