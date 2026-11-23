@@ -24,6 +24,7 @@ Builds really compile at `-Og`: PlatformIO's debug build type drops `-O0`.
 ```sh
 pio run                 # all 5 envs must succeed
 pio test -e native      # host unit tests (Unity); all must pass
+python -m unittest discover -s tools  # tools tests (stdlib)
 ```
 
 `pio test -e native` needs a host gcc on PATH (on Windows, MinGW from scoop: `export PATH="$HOME/scoop/apps/mingw/current/bin:$PATH"`).
