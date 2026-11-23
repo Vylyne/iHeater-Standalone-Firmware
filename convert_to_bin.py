@@ -65,8 +65,7 @@ def _patch_marker(target, source, env):
         subprocess.run([objcopy, "-O", "binary", elf, tmp_bin], check=True)
         with open(tmp_bin, "rb") as f:
             data = f.read()
-        sha, flags = bm.git_info(env.subst("$PROJECT_DIR"))
-        patched = bm.patch(data, sha, flags)
+        patched = bm.patch(data, _git_sha, _git_flags)
         with open(tmp_rec, "wb") as f:
             f.write(patched[bm.RECORD_OFFSET:bm.RECORD_OFFSET + bm.RECORD_SIZE])
         subprocess.run([objcopy, "--update-section", ".build_info=" + tmp_rec, elf],
@@ -97,6 +96,14 @@ def _check_marker(target, source, env):
 
 uart_build = _is_uart_build()
 if uart_build:
+    import sys
+    sys.path.insert(0, os.path.join(env.subst("$PROJECT_DIR"), "tools"))
+    import build_marker as _bm
+    # Git state is an input of the .elf, so a new SHA or dirty state forces a
+    # relink, a re-patch and fresh .bin files; a no-change rebuild does nothing.
+    _git_sha, _git_flags = _bm.git_info(env.subst("$PROJECT_DIR"))
+    env.Depends("$BUILD_DIR/${PROGNAME}.elf",
+                env.Value("%08x:%d" % (_git_sha, _git_flags)))
     env.AddPostAction("$BUILD_DIR/${PROGNAME}.elf",
                       env.VerboseAction(_patch_marker, "Patching build marker"))
 
