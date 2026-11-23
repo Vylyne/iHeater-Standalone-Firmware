@@ -120,4 +120,4 @@ def git_info(cwd):
                               capture_output=True)
     except (OSError, ValueError):
         return 0, FLAG_NO_GIT
-    return sha, FLAG_DIRTY if diff.returncode == 1 else 0
+    return sha, 0 if diff.returncode == 0 else FLAG_DIRTY

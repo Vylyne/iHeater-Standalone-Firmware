@@ -253,9 +253,9 @@ Writing `0xB007` to holding register `0x0102` makes the board reply, reset and e
 - **Flashing a non-UART build loses the link.** Getting it back needs a power cycle and then the BOOT button.
 - **Recovery.** If `link_flash.py` gets no sync reply, run `link_probe.py COM5 read`. If it answers, the board is still running its firmware: run the flasher again with `--enter`. If it does not answer, run the flasher without `--enter`. The same applies if the board was power-cycled in the middle of a flash (no firmware, so it sits in the ROM); then run it without `--enter`; an already-synced ROM answers the repeated sync byte with NACK, which is fine. If the ROM was left in the middle of a command, for example by a timeout part-way through a write, it may need a power cycle.
 
-The UART image carries a 32-byte build record at offset `0xC0` (build type, versions, commit SHA and a CRC-32 of the whole image, filled in after linking); `link_flash.py` prints the version and refuses a damaged or non-UART image before it sends anything.
+The UART image carries a 32-byte build record at offset `0xC0` (build type, versions, commit SHA and a CRC-32 of the whole image, filled in after linking); `link_flash.py` prints the version and refuses a marked image that is damaged, truncated or not a UART build before it sends anything; an image without a record (older builds, and the analog, pulse and iDryer builds) only gets a warning.
 
-The reference flasher `tools/link_flash.py` needs `pyserial` (and `pymodbus` 3.8 or newer for `--enter`):
+The reference flasher `tools/link_flash.py` needs `pyserial` (and `pymodbus` 3.8 or newer for `--enter`), and `tools/build_marker.py` beside it:
 
 ```
 python tools/link_flash.py COM5 firmware.bin --enter   # cool down, enter the bootloader, erase, write, verify, start

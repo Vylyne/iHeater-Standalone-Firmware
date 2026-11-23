@@ -1,9 +1,12 @@
 """Tests for tools/build_marker.py (stdlib unittest)."""
+import shutil
 import struct
+import subprocess
 import tempfile
 import unittest
 import zlib
 from pathlib import Path
+from unittest import mock
 
 from build_marker import (
     FLAG_DIRTY, FLAG_NO_GIT, MAGIC, MarkerError, RECORD_OFFSET,
@@ -92,15 +95,37 @@ class BuildMarkerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(git_info(d), (0, FLAG_NO_GIT))
 
+    def test_git_info_diff_failure_is_dirty(self):
+        def fake(cmd, **kw):
+            if cmd[1] == "rev-parse":
+                return subprocess.CompletedProcess(cmd, 0, stdout="a" * 40 + "\n")
+            return subprocess.CompletedProcess(cmd, 128)
+        with mock.patch("build_marker.subprocess.run", fake):
+            self.assertEqual(git_info("."), (0xAAAAAAAA, FLAG_DIRTY))
+
+    @unittest.skipUnless(shutil.which("git"), "git not available")
+    def test_git_info_temp_repo_dirty(self):
+        with tempfile.TemporaryDirectory() as d:
+            def git(*a):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                               cwd=d, check=True, capture_output=True)
+            git("init")
+            (Path(d) / "f.txt").write_text("one\n")
+            git("add", "f.txt")
+            git("commit", "-m", "init")
+            self.assertEqual(git_info(d)[1], 0)
+            (Path(d) / "f.txt").write_text("two\n")
+            sha, flags = git_info(d)
+            self.assertNotEqual(sha, 0)
+            self.assertEqual(flags, FLAG_DIRTY)
+
+    @unittest.skipUnless((Path(__file__).resolve().parent.parent / ".git").exists(),
+                         "not a git checkout")
     def test_git_info_this_repo(self):
         root = Path(__file__).resolve().parent.parent
         sha, flags = git_info(str(root))
         self.assertNotEqual(sha, 0)
         self.assertFalse(flags & FLAG_NO_GIT)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class LinkFlashCheckImage(unittest.TestCase):
@@ -124,8 +149,16 @@ class LinkFlashCheckImage(unittest.TestCase):
         d[0xC0:0xC4] = b"\0" * 4
         self.assertTrue(check_image(bytes(d)).startswith("warning:"))
 
+    def test_short_valid_image_warns(self):
+        d = struct.pack("<II", 0x20001800, 0x08000101) + b"\0" * 100
+        self.assertTrue(check_image(d).startswith("warning:"))
+
     def test_bad_sp_still_refused(self):
         d = bytearray(patch(make_image(), 1, 0))
         d[0:4] = (0x10000000).to_bytes(4, "little")
         with self.assertRaisesRegex(FlashError, "stack pointer"):
             check_image(bytes(d))
+
+
+if __name__ == "__main__":
+    unittest.main()
