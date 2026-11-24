@@ -23,13 +23,19 @@ hold the calibration and the stored fault and are never touched. The first 256
 bytes are written last: bytes 4..255 first, then word 0 alone, so a power loss
 mid-flash leaves a board that still boots into the ROM.
 
+A refused (NACK) or lost exchange is tried again, up to 5 times in all; after a
+timeout the tool first sends single 0x02 bytes to get back in step with the
+ROM. A failed write is tried again only if the chunk reads back blank.
+Everything written is read back and compared before the board is started.
+
 After a flash without --enter (recovery) the board may keep booting the ROM
 until it is power-cycled; the tool says so. Power-cycle the board if Modbus
 does not answer.
 
 Exit codes:
   0  success
-  1  failure at run time: NACK, timeout, no sync, the board refused 0xB007,
+  1  failure at run time: NACK or timeout still there after the retries,
+     no sync, the board refused 0xB007,
      the cool-down timed out, a serial or Modbus error (the message names the
      step)
   2  bad arguments, an unreadable file, or an image refused by the checks
@@ -57,6 +63,15 @@ CMD_WRITE, CMD_ERASE, CMD_EXT_ERASE = 0x31, 0x43, 0x44
 EXPECTED_PID = 0x445
 
 T_NORMAL, T_ERASE = 1.0, 10.0
+RETRIES = 5                # tries per exchange; the line drops or bends a byte now and then, in bursts
+REALIGN_GAP = 0.05         # seconds to wait for a reply to one byte when getting back in step
+REALIGN_MAX = 300          # bytes; more than a whole Write Memory data phase
+# Sent to get back in step; it must fail every check it can land in. A run of an
+# odd byte or of 0x00 makes a Write Memory data phase with a good checksum
+# (it would program flash), and 0xFF 0xFF as an Extended Erase count means mass
+# erase. An even, non-zero byte is refused as a command pair, an address, a
+# read count and a write data phase.
+REALIGN_BYTE = 0x02
 
 SAFE_HEATER_C = 50.0       # the board refuses 0xB007 above this
 COOL_POLL_S = 5.0
@@ -68,6 +83,10 @@ ACTIVE_FAULT_REG = 0x04    # input register active_fault
 
 class FlashError(Exception):
     pass
+
+
+class Nack(FlashError):
+    """The ROM refused a transfer and is waiting for a new command."""
 
 
 def check_image(data):
@@ -118,7 +137,7 @@ class Bootloader:
     def _ack(self, step, timeout=T_NORMAL):
         b = self._read(1, step, timeout)[0]
         if b == NACK:
-            raise FlashError(f"{step}: NACK")
+            raise Nack(f"{step}: NACK")
         if b != ACK:
             raise FlashError(f"{step}: unexpected byte 0x{b:02X}")
 
@@ -134,6 +153,50 @@ class Bootloader:
         raw = addr.to_bytes(4, "big")
         self._send(raw + bytes([xor(raw)]))
         self._ack(step)
+
+    def _realign(self):
+        """Get back in step with a ROM that may be part-way through a command.
+
+        Single REALIGN_BYTE bytes complete whatever it is waiting for, and
+        fail every check on the way. A ROM waiting for a command takes two
+        bytes and refuses 02 02, so a byte with no reply followed by one
+        answered with NACK means it is back at the start of a command with
+        nothing left over."""
+        self.ser.timeout = REALIGN_GAP
+        silent = False
+        for _ in range(REALIGN_MAX):
+            self._send(bytes([REALIGN_BYTE]))
+            reply = self.ser.read(1)
+            if not reply:
+                silent = True
+                continue
+            done = silent and reply[0] == NACK
+            silent = False
+            time.sleep(REALIGN_GAP)
+            self.ser.reset_input_buffer()
+            if done:
+                return
+        raise FlashError(f"could not get back in step with the ROM bootloader "
+                         f"after {REALIGN_MAX} bytes; power-cycle the board and run again")
+
+    def _recover(self, exc):
+        if isinstance(exc, Nack):
+            time.sleep(REALIGN_GAP)  # a NACK ends the command; drop any stray byte
+            self.ser.reset_input_buffer()
+        else:
+            self._realign()          # timeout or stray byte: the ROM may be mid-command
+
+    def _retry(self, attempt):
+        """Run attempt(); after a NACK, a timeout or a stray byte, get back in
+        step and run it again, up to RETRIES times in all."""
+        for n in range(1, RETRIES + 1):
+            try:
+                return attempt()
+            except FlashError as exc:
+                if n == RETRIES:
+                    raise
+                print(f"{exc}; retrying ({n} of {RETRIES - 1})", flush=True)
+                self._recover(exc)
 
     def sync(self, tries=20, gap=0.1):
         self.ser.timeout = gap
@@ -152,47 +215,75 @@ class Bootloader:
         raise FlashError(f"sync: no ACK after {tries} tries")
 
     def get(self):
-        self._command(CMD_GET, "get")
-        n = self._read(1, "get")[0]
-        body = self._read(n + 1, "get")  # version + n command bytes
-        self._ack("get")
-        return body[0], set(body[1:])
+        def once():
+            self._command(CMD_GET, "get")
+            n = self._read(1, "get")[0]
+            body = self._read(n + 1, "get")  # version + n command bytes
+            self._ack("get")
+            return body[0], set(body[1:])
+        return self._retry(once)
 
     def get_id(self):
-        self._command(CMD_GET_ID, "get id")
-        n = self._read(1, "get id")[0]
-        pid = int.from_bytes(self._read(n + 1, "get id"), "big")
-        self._ack("get id")
-        return pid
+        def once():
+            self._command(CMD_GET_ID, "get id")
+            n = self._read(1, "get id")[0]
+            pid = int.from_bytes(self._read(n + 1, "get id"), "big")
+            self._ack("get id")
+            return pid
+        return self._retry(once)
 
     def erase(self, pages, extended):
         step = f"erase pages 0..{pages - 1}"
         if pages - 1 > LAST_PAGE:
             raise FlashError(f"{step}: refusing to erase beyond page {LAST_PAGE}")
         if extended:
-            self._command(CMD_EXT_ERASE, step)
+            cmd = CMD_EXT_ERASE
             body = (pages - 1).to_bytes(2, "big") + b"".join(p.to_bytes(2, "big") for p in range(pages))
         else:
-            self._command(CMD_ERASE, step)
+            cmd = CMD_ERASE
             body = bytes([pages - 1]) + bytes(range(pages))
-        self._send(body + bytes([xor(body)]))
-        self._ack(step, T_ERASE)
+
+        def once():  # erasing a page twice does no harm
+            self._command(cmd, step)
+            self._send(body + bytes([xor(body)]))
+            self._ack(step, T_ERASE)
+        self._retry(once)
 
     def write(self, addr, data):
         step = f"write at 0x{addr:08X}"
-        self._command(CMD_WRITE, step)
-        self._address(addr, step)
         body = bytes([len(data) - 1]) + data
-        self._send(body + bytes([xor(body)]))
-        self._ack(step)
+        for n in range(1, RETRIES + 1):
+            try:
+                self._command(CMD_WRITE, f"{step} (command)")
+                self._address(addr, f"{step} (address)")
+                self._send(body + bytes([xor(body)]))
+                self._ack(f"{step} (data)")
+                return
+            except FlashError as exc:
+                if n == RETRIES:
+                    raise
+                print(f"{exc}; retrying ({n} of {RETRIES - 1})", flush=True)
+                self._recover(exc)
+            # Flash takes one write per erase. Write again only where the
+            # failed try left the chunk blank; if only the reply was lost, the
+            # chunk is already there.
+            got = self.read_mem(addr, len(data))
+            if got == data:
+                return
+            if got != b"\xFF" * len(data):
+                raise FlashError(f"{step}: after a failed write the flash holds neither blank nor "
+                                 "the image; run link_flash.py again (it erases first)")
 
     def read_mem(self, addr, count):
-        step = f"verify at 0x{addr:08X}"
-        self._command(CMD_READ, step)
-        self._address(addr, step)
-        self._send([count - 1, (count - 1) ^ 0xFF])
-        self._ack(step)
-        return self._read(count, step)
+        step = f"read at 0x{addr:08X}"
+
+        def once():
+            self._command(CMD_READ, f"{step} (command)")
+            self._address(addr, f"{step} (address)")
+            self._send([count - 1, (count - 1) ^ 0xFF])
+            self._ack(f"{step} (count)")
+            return self._read(count, f"{step} (data)")
+        return self._retry(once)
 
     def go(self, addr):
         self._command(CMD_GO, "go")
@@ -243,6 +334,8 @@ def flash(ser, data, sync_hint="", entered=True):
             bl.write(FLASH_BASE + off, chunk)
         for off, chunk in group:
             got = bl.read_mem(FLASH_BASE + off, len(chunk))
+            if got != chunk:  # read again: a bad byte on the line is not bad flash
+                got = bl.read_mem(FLASH_BASE + off, len(chunk))
             if got != chunk:
                 raise FlashError(f"verify at 0x{FLASH_BASE + off:08X}: data mismatch")
         if group:

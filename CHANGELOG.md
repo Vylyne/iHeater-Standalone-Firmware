@@ -9,6 +9,7 @@ Changelog
 - UART build: fault 0x01 now checks the air warm-up only: after heating starts (target 0 to a value) the air must rise 1 °C within 30 min; changing the target while heating does not restart the check; a fall of more than 5 °C below the air's peak restarts it; a chamber that levels off below target no longer faults
 - UART build: writing 0xB007 to 0x0102 enters the ROM bootloader once the heater is at or below 50 °C and the target is 0, for firmware updates over the link; the entry erases the application (flash page 0, so the ROM bootloader stays resident) and the board stays in the ROM, also across power cycles, until it is reflashed; `tools/link_flash.py` is a reference flasher (cools down first, writes the first 256 bytes last)
 - UART build: the image carries a 32-byte build record at 0xC0 (build type, protocol and firmware versions, commit SHA, CRC-32 of the image); the post-build step fills in the length, SHA and CRC after linking, and `tools/link_flash.py` checks it and refuses a marked image that is damaged, truncated or not a UART build before sending anything (an image without a record, such as the analog, pulse and iDryer builds, only gets a warning)
+- `tools/link_flash.py` retries a refused or lost ROM bootloader exchange (up to 5 tries; after a timeout it first gets back in step with the ROM) and writes a chunk again only if it reads back blank, so a single bad byte on the line no longer stops a flash
 
 **v0.5.0**
 - New build `iheater_rev1_1_pulse` for pairing with the ESP-based iHeater-link module

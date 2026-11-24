@@ -255,6 +255,8 @@ Writing `0xB007` to holding register `0x0102` makes the board reply, reset and e
 
 The UART image carries a 32-byte build record at offset `0xC0` (build type, versions, commit SHA and a CRC-32 of the whole image, filled in after linking); `link_flash.py` prints the version and refuses a marked image that is damaged, truncated or not a UART build before it sends anything; an image without a record (older builds, and the analog, pulse and iDryer builds) only gets a warning.
 
+A bad byte on the line now and then is expected. The flasher tries a refused (NACK) or lost exchange again, up to 5 times in all; after a timeout it first sends single `0x02` bytes to get back in step with the ROM. It writes a chunk again only if the chunk reads back blank, and it reads back and compares everything before it starts the board.
+
 The reference flasher `tools/link_flash.py` needs `pyserial` (and `pymodbus` 3.8 or newer for `--enter`), and `tools/build_marker.py` beside it:
 
 ```
@@ -267,7 +269,7 @@ python tools/link_probe.py COM5 bootloader             # only enter the bootload
 
 After a recovery flash without `--enter`, the board may keep booting the ROM bootloader until it is power-cycled (on this chip the empty flag may refresh only at power-on). If Modbus does not answer after the flash, power-cycle the board; do not reflash.
 
-It refuses an image that is empty, over 30720 bytes, or has a bad stack pointer or reset vector. The exit code is 0 on success, 1 on a failure at run time (NACK, timeout, no sync, the board refused entry, the cool-down timed out), and 2 on bad arguments or an image refused before anything was sent to the board.
+It refuses an image that is empty, over 30720 bytes, or has a bad stack pointer or reset vector. The exit code is 0 on success, 1 on a failure at run time (NACK or timeout still there after the retries, no sync, the board refused entry, the cool-down timed out), and 2 on bad arguments or an image refused before anything was sent to the board.
 
 ---
 
