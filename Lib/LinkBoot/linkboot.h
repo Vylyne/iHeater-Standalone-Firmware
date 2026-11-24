@@ -3,6 +3,7 @@
 
 /* HAL-free logic of the link bootloader: boot decision and application check. */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define LB_APP_BASE        0x08000800u
@@ -51,5 +52,41 @@ uint32_t lb_crc32_sw(void *ctx, const uint8_t *p, uint32_t len, uint32_t zero_of
 
 /* fw_version of a link bootloader record at rec, or 0 if it is not one. */
 uint16_t lb_record_version(const uint8_t *rec);
+
+/* ---- Modbus session (lb_session.c) ---- */
+
+enum { LB_WHY_ASKED = 1, LB_WHY_NO_APP = 2 };
+enum { LB_ST_WAIT_APP = 1, LB_ST_WAIT_NO_APP = 2, LB_ST_ERASED = 3, LB_ST_WRITING = 4 };
+enum {
+    LB_ERR_NONE = 0,
+    LB_ERR_ERASE = 1,
+    LB_ERR_RANGE = 2,
+    LB_ERR_NOT_BLANK = 3,
+    LB_ERR_PROGRAM = 4,
+    LB_ERR_BOOT = 5
+};
+
+#define LB_REG_CMD         0x0300u
+#define LB_REG_CHUNK       0x0310u
+#define LB_CHUNK_REGS      65u
+#define LB_MAX_CHUNK_INDEX 223u
+#define LB_INPUT_REGS      0x20u
+#define LB_TIMEOUT_MS      30000u
+
+typedef struct {
+    const LbFlash *f;
+    uint8_t why, state, app_check, last_error;
+    uint16_t chunks;
+    uint32_t timeout_ms; /* time left before the timeout back to the app; 0 = not running */
+    bool reset_now;
+} LinkBoot;
+
+void lb_init(LinkBoot *b, const LbFlash *f, uint8_t why, uint8_t app_check);
+
+/* -1: no reply (not ours); else the reply length. resp needs cap >= 69. */
+int lb_handle_frame(LinkBoot *b, const uint8_t *req, size_t n, uint8_t *resp, size_t cap);
+
+void lb_tick(LinkBoot *b, uint32_t elapsed_ms);
+bool lb_reset_requested(const LinkBoot *b);
 
 #endif /* LINKBOOT_H */
