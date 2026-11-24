@@ -57,11 +57,11 @@ output_bin = os.path.join(firmware_dir, f"{profile_name}_v{version_str}.bin")
 os.makedirs(firmware_dir, exist_ok=True)
 
 # --- Build marker (UART link build and link bootloader only) -----------
-# The UART image and the link bootloader each carry a 32-byte build record
-# at 0xC0 (build types 1 and 3). After linking we fill in its length, git
-# SHA, flags and CRC-32 by patching the .elf itself, so PlatformIO's
-# firmware.bin, the Firmware/ copy and ST-Link uploads of the .elf all carry
-# identical bytes.
+# The UART app (behind the link bootloader) and the link bootloader each
+# carry a 32-byte build record at 0xC0 (build types 2 and 3). After linking
+# we fill in its length, git SHA, flags and CRC-32 by patching the .elf
+# itself, so PlatformIO's firmware.bin, the Firmware/ copy and ST-Link
+# uploads of the .elf all carry identical bytes.
 
 def _is_uart_build():
     for d in env.ParseFlags(env["BUILD_FLAGS"]).get("CPPDEFINES", []):
@@ -125,7 +125,7 @@ if marker_build:
     import sys
     sys.path.insert(0, os.path.join(env.subst("$PROJECT_DIR"), "tools"))
     import build_marker as _bm
-    _build_types = (_bm.BUILD_LINKBOOT,) if linkboot_build else (_bm.BUILD_UART,)
+    _build_types = (_bm.BUILD_LINKBOOT,) if linkboot_build else (_bm.BUILD_UART_LINKBOOT,)
     # Git state is an input of the .elf, so a new SHA or dirty state forces a
     # relink, a re-patch and fresh .bin files; a no-change rebuild does nothing.
     _git_sha, _git_flags = _bm.git_info(env.subst("$PROJECT_DIR"))
@@ -145,3 +145,51 @@ env.AddPostAction(
 if marker_build:
     env.AddPostAction("$BUILD_DIR/${PROGNAME}.elf",
                       env.VerboseAction(_check_marker, "Checking build marker"))
+
+
+# --- Combined image (UART build only) ------------------------------------
+# For the first install over SWD or the ROM bootloader: the link bootloader
+# padded to 2 KB, then the app, as one image for 0x08000000. Flashers send
+# the app-only .bin over the link. Uses whatever the bootloader env last
+# built, so build iheater_rev1_1_linkboot first (it comes first in
+# platformio.ini, so a plain `pio run` does).
+output_full_bin = os.path.join(firmware_dir, f"{profile_name}_full_v{version_str}.bin")
+
+
+def _combine_image(target, source, env):
+    import sys
+    tools_dir = os.path.join(env.subst("$PROJECT_DIR"), "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import build_marker as bm
+    bl_bin = os.path.join(env.subst("$PROJECT_BUILD_DIR"), "iheater_rev1_1_linkboot",
+                          "firmware.bin")
+    # Never leave a combined image of an older app behind.
+    if os.path.isfile(output_full_bin):
+        os.remove(output_full_bin)
+    if not os.path.isfile(bl_bin):
+        print("WARNING: %s not found, no combined image; run "
+              "`pio run -e iheater_rev1_1_linkboot` first" % bl_bin)
+        return 0
+    try:
+        with open(bl_bin, "rb") as f:
+            bl = f.read()
+        with open(output_bin, "rb") as f:
+            app = f.read()
+        full = bm.combine(bl, app)
+        with open(output_full_bin, "wb") as f:
+            f.write(full)
+        with open(output_full_bin, "rb") as f:
+            bl_rec, app_rec = bm.check_combined(f.read())
+        print("iHeater combined image: %s (bootloader v%d.%d, app %s)"
+              % (output_full_bin, bl_rec.fw_version >> 8, bl_rec.fw_version & 0xFF,
+                 bm.version_string(app_rec)))
+    except (bm.MarkerError, OSError) as e:
+        print("ERROR: combined image %s failed: %s" % (output_full_bin, e))
+        return 1
+    return 0
+
+
+if uart_build:
+    env.AddPostAction("$BUILD_DIR/${PROGNAME}.elf",
+                      env.VerboseAction(_combine_image, "Creating combined image"))

@@ -9,7 +9,7 @@
 #include "link_regs.h"
 #include "link_state.h"
 #include "fault_policy.h"
-#include "boot_entry.h"
+#include "linkboot.h"
 #include <math.h>
 
 /* Live values owned by main.c */
@@ -32,7 +32,9 @@ static bool s_reset_cause_read;
 
 /* Remote-clear counter, last fault and last clear result. In .noinit (not
  * zeroed or copied by the startup code), so they survive the software reset
- * that follows a fault or a remote clear, and the watchdog and pin resets.
+ * that follows a fault or a remote clear, the watchdog and pin resets, and a
+ * pass through the link bootloader (the linker script places .noinit in the
+ * handoff block, 0x200000C8-0x200000FF, which the bootloader never writes).
  * LinkApp_Init re-arms them on a power-on reset or when the magic is missing.
  * volatile: the decrement must be in RAM before NVIC_SystemReset. */
 #define LINK_CLEARS_MAGIC 0x434C5253UL /* "CLRS" */
@@ -40,13 +42,6 @@ static volatile uint32_t s_clears_magic __attribute__((section(".noinit")));
 static volatile uint32_t s_clears_left __attribute__((section(".noinit")));
 static volatile uint32_t s_last_fault __attribute__((section(".noinit")));
 static volatile uint32_t s_last_clear_result __attribute__((section(".noinit"))); /* ClearResult */
-
-/* ROM bootloader entry request, set just before the software reset that a
- * write of 0x0102 triggers, read by LinkApp_EarlyBoot on the next boot. Two
- * words (the flag and its complement) because RAM is random at power-on: one
- * word could match by chance, a matching pair practically cannot. */
-static volatile uint32_t s_boot_flag __attribute__((section(".noinit")));
-static volatile uint32_t s_boot_flag_inv __attribute__((section(".noinit")));
 
 static const ModbusHandlers s_handlers = {
     link_regs_read_input,
@@ -101,82 +96,31 @@ static void refresh_snapshot(uint8_t active_fault, uint32_t now_ms)
     s->hold_remaining_s = link_state_hold_remaining_s(&s_link, now_ms);
 }
 
-/* Erase flash page 0, map system memory at 0 and jump to the ROM bootloader.
- *
- * Runs from RAM (.RamFunc, copied with .data): the erase stalls the flash
- * bus, so nothing here may fetch from flash. No calls at all (no HAL, no
- * out-of-line helper), only direct register access. The literal pool sits
- * in the same section.
- *
- * Why erase: on STM32F04x the ROM bootloader's empty check sends a jump from
- * user code straight back to user flash unless the word at 0x08000000 is
- * erased when the jump happens. So entering the ROM is destructive: the
- * application stays erased until it is reflashed, and a power cycle boots the
- * ROM (BOOT0 low, empty check) until a flash succeeds.
- *
- * Only page 0 is touched. Pages 30 and 31 (calibration, stored fault) are
- * never written here. No IWDG refresh: the watchdog has not started this
- * early in main(). PRIMASK is left alone (no interrupt is enabled yet). */
-__attribute__((section(".RamFunc"), noinline, noreturn))
-static void boot_rom_erase_and_jump(void)
+/* The link bootloader's build record (flash page 0, offset BUILD_RECORD_OFFSET). */
+#define LINK_BOOTLOADER_RECORD ((const uint8_t *)0x080000C0u)
+
+/* Number of words in the vector table (16 system + 32 IRQ). The linker
+ * script asserts .isr_vector is exactly this size. */
+#define LINK_VECTOR_WORDS 48U
+
+void LinkApp_RemapVectors(void)
 {
-    if ((FLASH->CR & FLASH_CR_LOCK) != 0U)
+    /* Runs before HAL_Init, with no interrupt enabled: CMSIS register access
+     * only. Cortex-M0 has no VTOR, so the app's table (at LB_APP_BASE, the
+     * start of the image) is copied to the bottom of SRAM and SRAM is mapped
+     * at 0; until then exceptions would use the bootloader's table. */
+    const volatile uint32_t *src = (const volatile uint32_t *)LB_APP_BASE;
+    volatile uint32_t *dst = (volatile uint32_t *)LB_RAM_BASE;
+    for (uint32_t i = 0U; i < LINK_VECTOR_WORDS; i++)
     {
-        FLASH->KEYR = 0x45670123U;
-        FLASH->KEYR = 0xCDEF89ABU;
+        dst[i] = src[i];
     }
-    while ((FLASH->SR & FLASH_SR_BSY) != 0U)
-    {
-    }
-    FLASH->SR = FLASH_SR_EOP | FLASH_SR_PGERR | FLASH_SR_WRPERR; /* write 1 to clear */
 
-    FLASH->CR |= FLASH_CR_PER;
-    FLASH->AR = 0x08000000U;
-    FLASH->CR |= FLASH_CR_STRT;
-    while ((FLASH->SR & FLASH_SR_BSY) != 0U)
-    {
-    }
-    FLASH->SR = FLASH_SR_EOP;
-    FLASH->CR &= ~FLASH_CR_PER;
-    FLASH->CR |= FLASH_CR_LOCK;
-
-    SYSCFG->CFGR1 = (SYSCFG->CFGR1 & ~SYSCFG_CFGR1_MEM_MODE) | SYSCFG_CFGR1_MEM_MODE_0;
-
-    /* System memory: initial SP at 0x1FFFC400, reset vector at 0x1FFFC404
-     * (read at the real address, not through 0, which is a null pointer). */
-    uint32_t sp = *(volatile uint32_t *)0x1FFFC400UL;
-    uint32_t pc = *(volatile uint32_t *)0x1FFFC404UL;
-    __set_MSP(sp);
-    ((void (*)(void))pc)();
-    for (;;)
-    {
-    }
-}
-
-void LinkApp_EarlyBoot(void)
-{
-    /* Runs before HAL_Init: CMSIS register access only. */
     RCC->APB2ENR |= RCC_APB2ENR_SYSCFGEN;
-    (void)RCC->APB2ENR;
-    BootDecision d = boot_entry_decide(s_boot_flag, s_boot_flag_inv, RCC->CSR,
-                                       SYSCFG->CFGR1 & SYSCFG_CFGR1_MEM_MODE);
-    s_boot_flag = 0U;
-    s_boot_flag_inv = 0U;
-    if (d == BOOT_RESET)
-        NVIC_SystemReset();
-    if (d != BOOT_ENTER_ROM)
-        return;
-
-    /* Destructive from here: the application is erased and the board stays in
-     * the ROM bootloader, also across power cycles, until a flash succeeds. */
-    RCC->CSR |= RCC_CSR_RMVF;          /* so a Go without a reset is seen as one */
-    RCC->AHBENR |= RCC_AHBENR_GPIOAEN; /* PA1 heater, PA2 fan: outputs, low */
-    (void)RCC->AHBENR;
-    GPIOA->BRR = (1U << 1) | (1U << 2);
-    GPIOA->OTYPER &= ~((1U << 1) | (1U << 2));
-    GPIOA->MODER = (GPIOA->MODER & ~((3U << 2) | (3U << 4))) | (1U << 2) | (1U << 4);
-
-    boot_rom_erase_and_jump(); /* does not return */
+    (void)RCC->APB2ENR; /* let the clock reach SYSCFG */
+    SYSCFG->CFGR1 |= SYSCFG_CFGR1_MEM_MODE; /* 0b11: embedded SRAM at 0 */
+    __DSB();
+    __ISB();
 }
 
 void LinkApp_Init(uint8_t active_fault)
@@ -210,6 +154,9 @@ void LinkApp_Init(uint8_t active_fault)
     {
         s_last_fault = active_fault; /* the fault loop's call: the code loaded at boot */
     }
+
+    /* refresh_snapshot leaves this field alone. */
+    s_regs.snap.bootloader_version = lb_record_version(LINK_BOOTLOADER_RECORD);
 
     s_target_c = 0.0f;
     s_last_frame_tick = 0U;
@@ -306,12 +253,18 @@ void LinkApp_Service(uint8_t active_fault)
             if (fault_bootloader_allowed(s_target_c, air_temp, heater_temp))
             {
                 /* Heater and fan off before the reply; the reset drops the
-                 * pins to inputs and EarlyBoot drives them low again. */
+                 * pins to inputs and the link bootloader drives them low
+                 * again first thing. The flag pair (flag and complement,
+                 * since RAM is random at power-on) goes to the handoff block;
+                 * the bootloader honours it only after a software reset, and
+                 * clears it at every reset. NVIC_SystemReset's DSB puts the
+                 * stores in RAM first. */
                 SetHeaterPWM(0.0f);
                 HAL_GPIO_WritePin(FAN_GPIO_Port, FAN_Pin, GPIO_PIN_RESET);
                 link_uart_send(resp, (size_t)resp_len); /* returns after TC */
-                s_boot_flag = BOOT_ENTRY_FLAG;
-                s_boot_flag_inv = (uint32_t)~BOOT_ENTRY_FLAG;
+                volatile uint32_t *entry_flag = (volatile uint32_t *)LB_ENTRY_FLAG_ADDR;
+                entry_flag[0] = LB_ENTRY_FLAG;
+                entry_flag[1] = ~LB_ENTRY_FLAG;
                 NVIC_SystemReset(); /* does not return */
             }
 

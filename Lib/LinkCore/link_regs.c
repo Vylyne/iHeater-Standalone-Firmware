@@ -74,6 +74,7 @@ uint8_t link_regs_read_input(void *ctx, uint16_t addr, uint16_t *out)
     case 0x13: v = s->hold_remaining_s; break;
     case 0x14: v = s->reset_cause; break;
     case 0x15: v = s->last_fault; break;
+    case 0x16: v = s->bootloader_version; break;
     default: return MODBUS_EX_ILLEGAL_ADDRESS;
     }
     *out = v;

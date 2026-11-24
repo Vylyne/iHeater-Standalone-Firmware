@@ -15,6 +15,7 @@ typedef struct {
     float    air_c, heater_c, aux_c, air_target_c, heater_setpoint_c, pwm_pct;
     uint32_t uptime_s;
     uint16_t link_loss_count, hold_remaining_s;
+    uint16_t bootloader_version; /* link bootloader major << 8 | minor, 0 = none */
 } LinkSnapshot;
 
 typedef struct { bool target_written; uint16_t target_c10; bool clear_approved; bool bootloader_approved; } LinkCommands;

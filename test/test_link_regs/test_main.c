@@ -85,7 +85,20 @@ static void test_input_map(void)
     TEST_ASSERT_EQUAL_HEX16(0, rd_in(0x0E));
 
     uint16_t v;
-    TEST_ASSERT_EQUAL_UINT8(MODBUS_EX_ILLEGAL_ADDRESS, link_regs_read_input(&R, 0x16, &v));
+    TEST_ASSERT_EQUAL_UINT8(MODBUS_EX_ILLEGAL_ADDRESS, link_regs_read_input(&R, 0x17, &v));
+}
+
+static void test_input_0x16_bootloader_version(void)
+{
+    fill();
+    R.snap.bootloader_version = 0x0100;
+    TEST_ASSERT_EQUAL_HEX16(0x0100, rd_in(0x16));
+    R.snap.bootloader_version = 0; /* no link bootloader record */
+    TEST_ASSERT_EQUAL_HEX16(0, rd_in(0x16));
+
+    uint16_t v;
+    TEST_ASSERT_EQUAL_UINT8(MODBUS_EX_ILLEGAL_ADDRESS, link_regs_read_input(&R, 0x17, &v));
+    TEST_ASSERT_EQUAL_HEX16(1, rd_in(0x00)); /* PROTO_VERSION unchanged */
 }
 
 static void test_air_heater_invalid(void)
@@ -262,6 +275,7 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_input_map);
+    RUN_TEST(test_input_0x16_bootloader_version);
     RUN_TEST(test_air_heater_invalid);
     RUN_TEST(test_temp_c10);
     RUN_TEST(test_settings_block);
