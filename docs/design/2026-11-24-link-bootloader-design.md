@@ -1,6 +1,6 @@
 # Link bootloader (UART build) — design
 
-Status: awaiting approval.
+Status: approved (2026-11-24).
 
 ## Why
 
