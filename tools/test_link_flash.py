@@ -285,5 +285,145 @@ class GivesUp(unittest.TestCase):
         self.assertIsNone(rom.went)
 
 
+class FakeLink:
+    """link_probe.Link-shaped: input reads come from `regs` (a value, or an
+    Exception to raise); writes are logged in `writes`."""
+
+    def __init__(self, regs, writes):
+        self.regs = regs
+        self.writes = writes
+
+    def read(self, holding, address, count):
+        v = self.regs.get(address, 0)
+        if isinstance(v, Exception):
+            raise v
+        return [v]
+
+    def write(self, address, value):
+        self.writes.append((address, value))
+
+    def close(self):
+        pass
+
+
+def enter(regs, refuse=True):
+    import link_probe
+
+    writes = []
+    reads = []
+
+    class Spy(FakeLink):
+        def read(self, holding, address, count):
+            reads.append(address)
+            return super().read(holding, address, count)
+
+    def factory(port, baud, timeout, trace=False, retries=None):
+        return Spy(regs, writes)
+
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        try:
+            link_flash.enter_bootloader("COM9", 115200, 0, link_factory=factory,
+                                        sleep=lambda s: None, refuse_linkboot=refuse)
+            err = None
+        except FlashError as exc:
+            err = exc
+    return err, writes, reads, link_probe
+
+
+class CombinedOverRom(unittest.TestCase):
+    def setUp(self):
+        from test_build_marker import make_image
+        import build_marker
+        self.bl = build_marker.patch(make_image(size=1500, build_type=3), 0x11111111, 0)
+        self.app = build_marker.patch(make_image(size=3000, build_type=2), 0x22222222, 0)
+        self.image = build_marker.combine(self.bl, self.app)
+        self.build_marker = build_marker
+
+    def test_combined_flashes_over_rom(self):
+        kind, _ = link_flash.check_image(self.image)
+        self.assertEqual(kind, "combined")
+        self.assertLessEqual(len(self.image), link_flash.MAX_IMAGE)
+        rom = FakeRom()
+        run(rom, self.image)
+        padded = self.image + b"\xFF" * (-len(self.image) % 4)
+        self.assertEqual(bytes(rom.flash[:len(padded)]), padded)
+        self.assertEqual(rom.writes[-1], (FLASH_BASE, 4))  # word 0 last
+        self.assertEqual(rom.went, FLASH_BASE)
+        self.assertTrue(all(a + n <= 0x08007800 for a, n in rom.writes))
+        self.assertEqual(bytes(rom.flash[0x7800:]), b"\x00" * (0x8000 - 0x7800))  # untouched
+
+    def test_combined_refused_when_board_has_linkboot(self):
+        err, writes, _, _ = enter({0x00: 1, 0x16: 0x0100})
+        self.assertIsInstance(err, FlashError)
+        self.assertIn("already has the link bootloader", str(err))
+        self.assertEqual(writes, [])
+
+    def test_combined_refused_when_bootloader_answers(self):
+        err, writes, _, _ = enter({0x00: 0x8001})
+        self.assertIsInstance(err, FlashError)
+        self.assertIn("already has the link bootloader", str(err))
+        self.assertEqual(writes, [])
+
+    def test_combined_proceeds_on_old_firmware(self):
+        import link_probe
+        err, writes, _, _ = enter({0x00: 1, 0x16: link_probe.ExceptionReply("illegal address", 2)})
+        self.assertIsNone(err)
+        self.assertIn((link_probe.CONTROL_BASE + 2, 0xB007), writes)
+
+    def test_combined_fails_closed_on_unclear_answers(self):
+        import link_probe
+        cases = [
+            {0x00: 1, 0x16: link_probe.ProbeError("no response")},
+            {0x00: 1, 0x16: link_probe.ExceptionReply("busy", 6)},
+            {0x00: 7},
+        ]
+        for regs in cases:
+            err, writes, _, _ = enter(regs)
+            self.assertIsInstance(err, FlashError, regs)
+            self.assertEqual(writes, [], regs)
+
+    def test_no_guard_without_refuse(self):
+        err, writes, reads, _ = enter({0x00: 0x8001, 0x16: 0x0100}, refuse=False)
+        self.assertIsNone(err)
+        self.assertNotIn(0x16, reads)
+        self.assertEqual(len(writes), 1)
+
+    def test_no_modbus_answer_is_not_blocked_by_the_guard(self):
+        import link_probe
+        err, writes, reads, _ = enter({0x00: link_probe.ProbeError("no response")})
+        # the guard steps aside; the existing flow goes on as it does today
+        self.assertIsNone(err)
+        self.assertNotIn(0x16, reads)
+        self.assertEqual(writes, [(link_probe.CONTROL_BASE + 2, 0xB007)])
+
+    def test_combined_bad_half_exit_2(self):
+        bad = bytearray(self.image)
+        bad[0x200] ^= 1
+        path = os.path.join(os.environ.get("TEMP", "."), "task8_bad_combined.bin")
+        with open(path, "wb") as f:
+            f.write(bad)
+        self.addCleanup(os.remove, path)
+        from unittest import mock
+        with mock.patch.object(link_flash, "enter_bootloader") as eb, \
+                mock.patch("serial.Serial") as ser, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(link_flash.main(["COM9", path, "--enter"]), 2)
+        eb.assert_not_called()
+        ser.assert_not_called()
+
+    def test_main_passes_refuse_for_combined_only(self):
+        from unittest import mock
+        path = os.path.join(os.environ.get("TEMP", "."), "task8_combined.bin")
+        with open(path, "wb") as f:
+            f.write(self.image)
+        self.addCleanup(os.remove, path)
+        with mock.patch.object(link_flash, "enter_bootloader", return_value=True) as eb, \
+                mock.patch.object(link_flash, "flash"), mock.patch("serial.Serial"), \
+                mock.patch.object(link_flash.time, "sleep"), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(link_flash.main(["COM9", path, "--enter"]), 0)
+        self.assertTrue(eb.call_args.kwargs["refuse_linkboot"])
+
+
 if __name__ == "__main__":
     unittest.main()

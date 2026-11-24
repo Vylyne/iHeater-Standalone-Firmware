@@ -9,6 +9,9 @@ Two paths, chosen by the image's build record:
     app and waits for it to answer. --enter is not needed and is ignored. A
     board without the link bootloader (input 0x16 refused) is left alone.
   build type 1 or no record: the STM32 ROM bootloader (AN3155), described below.
+  combined image (bootloader + app, first install): the same ROM path. With --enter
+    the tool first reads input 0x00 and 0x16 and refuses a board that already has
+    the link bootloader (flash the app-only image instead).
 A bootloader image without an app (build type 3 alone) is refused.
 
 Needs pyserial; --enter also needs pymodbus 3.8 or newer (3.x):
@@ -426,9 +429,51 @@ def cool_down(link, timeout_s, poll_s=COOL_POLL_S, sleep=time.sleep, clock=time.
         sleep(poll_s)
 
 
+LINKBOOT_REFUSAL = ("the board already has the link bootloader; flash the app-only image "
+                    "(…_uart_v….bin) instead")
+PROTOCOL_REG = 0x00        # input register: 1 in the app, 0x8001 in the link bootloader
+BOOTLOADER_VER_REG = 0x16  # input register: bootloader version (app on a board with the bootloader)
+
+
+def refuse_if_linkboot(link):
+    """Raise FlashError if the board has the link bootloader (0xB007 there lands in
+    it, and it refuses pages 0..1). No Modbus answer at all passes: the board may
+    already sit in the ROM. Reads only; sends nothing destructive."""
+    import link_probe
+
+    try:
+        word = link.read(False, PROTOCOL_REG, 1)[0]
+    except link_probe.ExceptionReply as exc:
+        raise FlashError(f"enter: the board refused a read of input 0x00 ({exc}); "
+                         "not sending 0xB007") from exc
+    except link_probe.ProbeError:
+        return
+    if word == 0x8001:
+        raise FlashError(LINKBOOT_REFUSAL)
+    if word != 1:
+        raise FlashError(f"enter: input 0x00 reads 0x{word:04X}, neither the app (1) nor "
+                         "the link bootloader (0x8001); not sending 0xB007")
+    try:
+        version = link.read(False, BOOTLOADER_VER_REG, 1)[0]
+    except link_probe.ExceptionReply as exc:
+        if exc.code == 0x02:
+            return  # old firmware: no such register
+        raise FlashError(f"enter: reading the bootloader version failed ({exc}); "
+                         "not sending 0xB007, try again") from exc
+    except link_probe.ProbeError as exc:
+        raise FlashError(f"enter: reading the bootloader version failed ({exc}); "
+                         "not sending 0xB007, try again") from exc
+    if version != 0:
+        raise FlashError(LINKBOOT_REFUSAL)
+    raise FlashError("enter: the bootloader version reads 0; not sending 0xB007, try again")
+
+
 def enter_bootloader(port, baud, cool_timeout, link_factory=None, poll_s=COOL_POLL_S,
-                     sleep=time.sleep, clock=time.monotonic):
+                     sleep=time.sleep, clock=time.monotonic, refuse_linkboot=False):
     """Cool down, then write 0xB007 exactly once.
+
+    With refuse_linkboot, first refuse (FlashError) a board that already has the
+    link bootloader.
 
     Returns True when the board gave a normal reply, False when there was no
     usable reply (the board may or may not have entered the ROM; 0xB007 is not
@@ -447,6 +492,8 @@ def enter_bootloader(port, baud, cool_timeout, link_factory=None, poll_s=COOL_PO
     # Ordinary traffic: pymodbus may resend these on a timeout.
     link = open_link(None)
     try:
+        if refuse_linkboot:
+            refuse_if_linkboot(link)
         try:
             cool_down(link, cool_timeout, poll_s, sleep, clock)
         except link_probe.ProbeError as exc:
@@ -557,7 +604,8 @@ def main(argv=None):
     try:
         sync_hint = ""
         if args.enter:
-            if not enter_bootloader(args.port, args.baud, args.cool_timeout):
+            if not enter_bootloader(args.port, args.baud, args.cool_timeout,
+                                    refuse_linkboot=(kind == "combined")):
                 sync_hint = NO_REPLY_HINT
             time.sleep(0.2)
         import serial
