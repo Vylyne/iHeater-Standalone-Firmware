@@ -15,6 +15,11 @@ Usage:
                                               application is not erased; it
                                               returns after 30 s unless a flash
                                               starts (tools/link_flash.py).
+                                              Refused on firmware without the
+                                              link bootloader (input 0x16 is 0
+                                              or unreadable): that firmware
+                                              would ERASE the application.
+                                              --force sends 0xB007 anyway.
 
 Exit code 0 on success, 1 on a timeout, a Modbus exception reply or any
 other error, 2 on bad arguments.
@@ -32,7 +37,20 @@ INPUT_NAMES = [
     "last_clear_result", "air_temp", "heater_temp", "aux_temp", "air_target",
     "heater_setpoint", "pwm_permille", "fan_on", "uptime_s_lo", "uptime_s_hi",
     "link_loss_count", "hold_remaining_s", "reset_cause", "last_fault",
-]  # 0x00..0x15
+    "bootloader_version",
+]  # 0x00..0x16
+BOOT_INPUT_NAMES = [
+    "proto", "bl_version", "bl_state", "why", "app_check", "last_error",
+    "timeout_s", "chunks_written",
+]  # the link bootloader's input registers 0x00..0x07
+BOOT_PROTO = 0x8001
+BOOT_STATES = {1: "waiting, app valid", 2: "waiting, no valid app", 3: "erased", 4: "writing"}
+BOOT_WHY = {1: "asked", 2: "no valid app"}
+BOOT_APP_CHECK = {0: "valid", 1: "bad SP or reset vector", 2: "no record or wrong build type",
+                  3: "bad length", 4: "CRC mismatch"}
+BOOT_ERRORS = {0: "none", 1: "erase failed", 2: "chunk out of range or misaligned",
+               3: "chunk target not blank and not equal", 4: "program or verify failed",
+               5: "boot refused"}
 CONTROL_NAMES = ["air_target_cmd", "clear_fault", "enter_bootloader"]  # 0x0100..
 SETTING_NAMES = [
     "max_heater_temp", "max_air_temp", "min_target", "max_air_target",
@@ -86,7 +104,21 @@ def temp_text(word):
 def decode(name, word, regs):
     if name in TEMP_REGS:
         return temp_text(word)
-    if name == "fw_version":
+    if name == "proto":
+        return f"0x{word:04X}" + (" (link bootloader)" if word == BOOT_PROTO else "")
+    if name == "bl_state":
+        return f"{word} ({BOOT_STATES.get(word, '?')})"
+    if name == "why":
+        return f"{word} ({BOOT_WHY.get(word, '?')})"
+    if name == "app_check":
+        return f"{word} ({BOOT_APP_CHECK.get(word, '?')})"
+    if name == "last_error":
+        return f"{word} ({BOOT_ERRORS.get(word, '?')})"
+    if name == "timeout_s":
+        return f"{word} s"
+    if name == "bootloader_version":
+        return f"{word >> 8}.{word & 0xFF}" if word else "0 (no link bootloader)"
+    if name in ("fw_version", "bl_version"):
         return f"{word >> 8}.{word & 0xFF}"
     if name == "state":
         return f"{word} ({STATES.get(word, '?')})"
@@ -187,13 +219,26 @@ class Link:
 
 
 def read_all(link):
+    """The input block first. The link bootloader answers input 0x00 with 0x8001
+    and refuses the holding blocks, so it gets its own listing. Firmware older
+    than input 0x16 refuses the long read (exception 0x02); retry without it."""
+    names = INPUT_NAMES
+    try:
+        words = link.read(False, INPUT_BASE, len(names))
+    except ExceptionReply as exc:
+        if exc.code != 0x02:
+            raise
+        names = INPUT_NAMES[:0x16]
+        words = link.read(False, INPUT_BASE, len(names))
+    if words[0] == BOOT_PROTO:
+        return [("Link bootloader (input registers)", INPUT_BASE, BOOT_INPUT_NAMES,
+                 words[:len(BOOT_INPUT_NAMES)])]
     blocks = [
-        ("Input registers", False, INPUT_BASE, INPUT_NAMES),
         ("Control (holding)", True, CONTROL_BASE, CONTROL_NAMES),
         ("Settings (holding)", True, SETTING_BASE, SETTING_NAMES),
     ]
-    return [(title, base, names, link.read(holding, base, len(names)))
-            for title, holding, base, names in blocks]
+    return [("Input registers", INPUT_BASE, names, words)] + [
+        (title, base, n, link.read(holding, base, len(n))) for title, holding, base, n in blocks]
 
 
 def cmd_read(link, decoded):
@@ -231,7 +276,20 @@ BOOTLOADER_WARNING = (
 )
 
 
-def cmd_bootloader(link):
+ERASE_WARNING = (
+    "warning: --force: this firmware has no link bootloader. 0xB007 ERASES the application\n"
+    "and leaves the board in the ROM bootloader; recover with the _full_ image via\n"
+    "tools/link_flash.py --enter (or an ST-Link)."
+)
+NO_LINKBOOT_REFUSAL = (
+    "bootloader: input 0x16 reads 0 or cannot be read, so this firmware has no link "
+    "bootloader. Writing 0xB007 would ERASE the application and leave the board in the "
+    "ROM bootloader (recover with the _full_ image via tools/link_flash.py --enter). "
+    "Nothing was sent. Use --force to send it anyway."
+)
+
+
+def cmd_bootloader(link, force=False):
     """Write 0xB007 once. The link must have been opened with retries=0.
 
     After the board accepts the write it resets into the link bootloader (same
@@ -239,8 +297,21 @@ def cmd_bootloader(link):
     board answered with a Modbus exception (refused, still in the application);
     on a timeout or a bad reply they are skipped, because the board may already
     have reset and the state is unknown.
+
+    Input 0x16 is read first. 0, a refused read or a timeout means the firmware
+    has no link bootloader and 0xB007 would erase the application: refused
+    unless force.
     """
-    print(BOOTLOADER_WARNING, file=sys.stderr, flush=True)
+    try:
+        has_linkboot = link.read(False, 0x16, 1)[0] != 0
+    except ProbeError:  # includes ExceptionReply (old firmware: exception 0x02)
+        has_linkboot = False
+    if has_linkboot:
+        print(BOOTLOADER_WARNING, file=sys.stderr, flush=True)
+    elif force:
+        print(ERASE_WARNING, file=sys.stderr, flush=True)
+    else:
+        raise ProbeError(NO_LINKBOOT_REFUSAL)
     try:
         link.write(CONTROL_BASE + 2, 0xB007)
     except ExceptionReply:
@@ -281,8 +352,12 @@ def main(argv=None):
     p.add_argument("celsius", type=float)
     p = sub.add_parser("clear", help="write clear_fault with the active fault code")
     p.add_argument("code", type=fault_code, help="fault code, e.g. 7 or 0x07")
-    sub.add_parser("bootloader",
-                   help="write 0xB007 to enter the link bootloader (the application is not erased)")
+    p = sub.add_parser("bootloader",
+                       help="write 0xB007 to enter the link bootloader (the application is not "
+                            "erased); refused on firmware without it")
+    p.add_argument("--force", action="store_true",
+                   help="send 0xB007 even without the link bootloader (that firmware ERASES "
+                        "the application)")
     sub.add_parser("raw", help="print all registers undecoded and log the frames")
     args = ap.parse_args(argv)
 
@@ -299,7 +374,7 @@ def main(argv=None):
         elif args.cmd == "clear":
             cmd_clear(link, args.code)
         elif args.cmd == "bootloader":
-            cmd_bootloader(link)
+            cmd_bootloader(link, force=args.force)
     except ProbeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
