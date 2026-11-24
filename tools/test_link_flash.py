@@ -411,18 +411,33 @@ class CombinedOverRom(unittest.TestCase):
         eb.assert_not_called()
         ser.assert_not_called()
 
-    def test_main_passes_refuse_for_combined_only(self):
+    def _main_enter(self, data, name):
         from unittest import mock
-        path = os.path.join(os.environ.get("TEMP", "."), "task8_combined.bin")
+        path = os.path.join(os.environ.get("TEMP", "."), name)
         with open(path, "wb") as f:
-            f.write(self.image)
+            f.write(data)
         self.addCleanup(os.remove, path)
-        with mock.patch.object(link_flash, "enter_bootloader", return_value=True) as eb, \
-                mock.patch.object(link_flash, "flash"), mock.patch("serial.Serial"), \
-                mock.patch.object(link_flash.time, "sleep"), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        with mock.patch.object(link_flash, "enter_bootloader", return_value=True) as eb,                 mock.patch.object(link_flash, "flash"), mock.patch("serial.Serial"),                 mock.patch.object(link_flash.time, "sleep"),                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(link_flash.main(["COM9", path, "--enter"]), 0)
+        return eb
+
+    def test_main_passes_refuse_for_every_rom_path_enter(self):
+        from test_build_marker import make_image
+        eb = self._main_enter(self.image, "task8_combined.bin")
         self.assertTrue(eb.call_args.kwargs["refuse_linkboot"])
+        rom = self.build_marker.patch(make_image(size=3000, build_type=1), 0x33333333, 0)
+        eb = self._main_enter(rom, "task8_rom.bin")
+        self.assertTrue(eb.call_args.kwargs["refuse_linkboot"])
+
+    def test_zero_version_message_is_not_try_again(self):
+        err, writes, _, _ = enter({0x00: 1, 0x16: 0})
+        self.assertIsInstance(err, FlashError)
+        self.assertEqual(writes, [])
+        text = str(err)
+        self.assertNotIn("try again", text)
+        self.assertIn("no link bootloader", text)
+        self.assertIn("_full_", text)
+        self.assertIn("--enter", text)
 
 
 if __name__ == "__main__":

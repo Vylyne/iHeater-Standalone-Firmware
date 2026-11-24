@@ -183,6 +183,15 @@ void test_decide_no_app(void)
     TEST_ASSERT_EQUAL_UINT8(LB_APP_BAD_CRC, chk);
 }
 
+void test_decide_asked_with_invalid_app_still_stays_asked(void)
+{
+    uint8_t chk = 0;
+    uint32_t flag = LB_ENTRY_FLAG;
+    app[1000] ^= 1;
+    TEST_ASSERT_EQUAL(LB_BOOT_STAY_ASKED, lb_boot_decide(flag, ~flag, LB_CSR_SFTRSTF, 0, &fake, &chk));
+    TEST_ASSERT_EQUAL_UINT8(LB_APP_BAD_CRC, chk);
+}
+
 void test_record_version(void)
 {
     BuildInfo bi;
@@ -220,6 +229,7 @@ int main(void)
     RUN_TEST(test_decide_flag_needs_complement);
     RUN_TEST(test_decide_jump);
     RUN_TEST(test_decide_no_app);
+    RUN_TEST(test_decide_asked_with_invalid_app_still_stays_asked);
     RUN_TEST(test_record_version);
     return UNITY_END();
 }

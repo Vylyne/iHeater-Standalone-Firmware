@@ -252,7 +252,7 @@ The UART build runs behind a small link bootloader of its own (flash pages 0-1, 
 - **The app image only.** Updates over the link use the app-only image `Firmware/iheater_rev1_1_uart_v<ver>.bin` (build type 2). The bootloader checks the app's CRC-32 before it starts it, and an interrupted flash simply fails that check.
 - **First install.** A board without the link bootloader needs the combined image `Firmware/iheater_rev1_1_uart_full_v<ver>.bin` (bootloader, padding to 2048 bytes, app), written at `0x08000000` with `link_flash.py --enter` over the ROM path, or with an ST-Link. `pio run -e iheater_rev1_1_uart -t upload` over an ST-Link writes the **app only** (at `0x08000800`), so it does not install the bootloader: the board then does not start until the bootloader is there.
 - **Over the ROM, Go to `0x08000000`** (the bootloader), never straight to `0x08000800`: a Go to the app skips the bootloader's reset guard. `link_flash.py` does this.
-- **A combined image is refused** on a board that already has the link bootloader (input `0x16` is not 0, or input `0x00` reads `0x8001`); use the app image there.
+- **`--enter` on the ROM path is refused** on a board that already has the link bootloader (input `0x16` is not 0, or input `0x00` reads `0x8001`): `0xB007` there never reaches the ROM. The check runs for every ROM-path image (a combined or build type 1 image) sent with `--enter`; use an app image (build type 2) there.
 - **The bootloader itself is updated by DFU or an ST-Link only,** never over the link. The ROM DFU (BOOT button, a PC on the USB-C port) must write pages 0-1 only, and no flasher may ever mass erase or write pages 30-31.
 - **Recovery.** If the board sits in the bootloader at power-up (the LED2 blink, input `0x00` reads `0x8001`, input `0x03` `why` reads 2), it has no valid app, for example after an unplugged flash. It holds the heater and fan off and waits for ever. Flash the app image with `link_flash.py`; it recognizes the bootloader and skips the entry.
 - **Flashing a non-UART build loses the link** and the bootloader with it. Getting the board back needs a power cycle, then the BOOT button and DFU.
@@ -268,6 +268,8 @@ python tools/link_flash.py COM5 Firmware/iheater_rev1_1_uart_v<ver>.bin       # 
 python tools/link_flash.py COM5 Firmware/iheater_rev1_1_uart_full_v<ver>.bin --enter   # first install over the ROM
 python tools/link_probe.py COM5 bootloader   # only enter the link bootloader (erases nothing)
 ```
+
+`link_probe.py bootloader` reads input `0x16` first and refuses to send `0xB007` when it reads 0, is refused or times out, because that firmware would erase its application. `--force` sends it anyway, with the erase warning. `link_probe.py read` shows the link bootloader's own input registers (`0x00`-`0x07`) when input `0x00` reads `0x8001`.
 
 The link path cools down first: it reads the air target, writes 0 only if needed, and polls the heater every 5 s until it reads 50 °C or less. `--cool-timeout SECONDS` (default 1800) sets how long it waits before giving up. It writes target 0 only when the target is not 0 already, because a board with a latched fault refuses target writes (and already holds target 0); if a needed write is refused, the flasher reports the active fault and stops.
 

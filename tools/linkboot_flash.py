@@ -93,8 +93,9 @@ def _enter(link, master, cool_timeout, sleep, clock):
         version = 0
     if version == 0:
         raise LinkbootError(
-            "this board has no link bootloader (input 0x16 is refused or 0); not sending "
-            "0xB007, which would wipe its application. Flash it with the combined image first")
+            "this board has no link bootloader (input 0x16 is refused or reads 0), and that "
+            "will not change on a retry; not sending 0xB007, which would wipe its application. "
+            "Install the _full_ image over the ROM with link_flash.py --enter (or an ST-Link)")
     try:
         link_flash.cool_down(link, cool_timeout, sleep=sleep, clock=clock)
     except LinkbootError:

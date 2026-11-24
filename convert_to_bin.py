@@ -181,9 +181,13 @@ def _combine_image(target, source, env):
             f.write(full)
         with open(output_full_bin, "rb") as f:
             bl_rec, app_rec = bm.check_combined(f.read())
-        print("iHeater combined image: %s (bootloader v%d.%d, app %s)"
+        print("iHeater combined image: %s (bootloader v%d.%d, git %s; app %s, git %s)"
               % (output_full_bin, bl_rec.fw_version >> 8, bl_rec.fw_version & 0xFF,
-                 bm.version_string(app_rec)))
+                 "%08x" % bl_rec.git_sha, bm.version_string(app_rec), "%08x" % app_rec.git_sha))
+        if bl_rec.git_sha != app_rec.git_sha:
+            print("WARNING: the bootloader (git %s) and the app (git %s) were built from "
+                  "different commits; rebuild iheater_rev1_1_linkboot if that is not intended"
+                  % ("%08x" % bl_rec.git_sha, "%08x" % app_rec.git_sha))
     except (bm.MarkerError, OSError) as e:
         print("ERROR: combined image %s failed: %s" % (output_full_bin, e))
         return 1

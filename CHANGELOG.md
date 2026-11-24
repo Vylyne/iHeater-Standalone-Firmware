@@ -16,6 +16,8 @@ Changelog
 - UART build: new input register 0x16 `bootloader_version` (0 when there is no link bootloader; older firmware answers exception 0x02)
 - New tools `tools/linkboot_flash.py` (flashes an app image through the link bootloader) and `tools/rtu.py` (stdlib Modbus RTU master); `tools/link_flash.py` picks the path by the image's build record and refuses a combined image on a board that already has the link bootloader
 - All builds: the thermistor maths uses a float-only natural log instead of newlib `logf`, which works in double and pulled in about 5.6 KB of soft double maths; readings are unchanged (within a few float ulps), and open or shorted sensors read exactly as before
+- `tools/link_probe.py bootloader` reads input 0x16 first and refuses to send 0xB007 to firmware without the link bootloader (that firmware would erase its application); `--force` overrides. `link_probe.py read` shows the bootloader's own registers and input 0x16
+- `tools/link_flash.py --enter` on the ROM path now refuses a board with the link bootloader for every ROM-path image, not only combined ones
 
 **v0.5.0**
 - New build `iheater_rev1_1_pulse` for pairing with the ESP-based iHeater-link module

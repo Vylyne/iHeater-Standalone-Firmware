@@ -9,9 +9,10 @@ Two paths, chosen by the image's build record:
     app and waits for it to answer. --enter is not needed and is ignored. A
     board without the link bootloader (input 0x16 refused) is left alone.
   build type 1 or no record: the STM32 ROM bootloader (AN3155), described below.
-  combined image (bootloader + app, first install): the same ROM path. With --enter
-    the tool first reads input 0x00 and 0x16 and refuses a board that already has
-    the link bootloader (flash the app-only image instead).
+  combined image (bootloader + app, first install): the same ROM path.
+  On the ROM path, --enter first reads input 0x00 and 0x16 and refuses a board that
+    already has the link bootloader (0xB007 there never reaches the ROM; flash an
+    app image instead).
 A bootloader image without an app (build type 3 alone) is refused.
 
 Needs pyserial; --enter also needs pymodbus 3.8 or newer (3.x):
@@ -20,8 +21,10 @@ Needs pyserial; --enter also needs pymodbus 3.8 or newer (3.x):
 Usage:
   python tools/link_flash.py COM5 firmware.bin [--enter] [--baud 115200]
 
-WARNING: writing 0xB007 (--enter) ERASES the application. The board then stays
-in the ROM bootloader, also across power cycles, until a flash succeeds.
+WARNING (ROM path, firmware without the link bootloader): writing 0xB007 (--enter)
+ERASES the application. The board then stays in the ROM bootloader, also across
+power cycles, until a flash succeeds. Behind the link bootloader 0xB007 erases
+nothing, and --enter is refused on the ROM path.
 
 --enter first reads the air target and writes 0 only if it is not 0 already (a
 latched fault refuses target writes, and the fault loop holds target 0), then
@@ -52,7 +55,8 @@ Exit codes:
      the cool-down timed out, a serial or Modbus error (the message names the
      step)
   2  bad arguments, an unreadable file, or an image refused by the checks
-     (empty, over 30720 B, bad stack pointer or reset vector, a marked image
+     (empty, over 30720 B on the ROM path or over 28672 B for an app image
+     behind the link bootloader, bad stack pointer or reset vector, a marked image
      with a bad record, length or checksum, a bootloader image without an
      app); nothing was sent to the board
 """
@@ -429,8 +433,8 @@ def cool_down(link, timeout_s, poll_s=COOL_POLL_S, sleep=time.sleep, clock=time.
         sleep(poll_s)
 
 
-LINKBOOT_REFUSAL = ("the board already has the link bootloader; flash the app-only image "
-                    "(…_uart_v….bin) instead")
+LINKBOOT_REFUSAL = ("the board already has the link bootloader, so 0xB007 never reaches the ROM "
+                    "bootloader; flash an app image (build type 2, …_uart_v….bin) instead")
 PROTOCOL_REG = 0x00        # input register: 1 in the app, 0x8001 in the link bootloader
 BOOTLOADER_VER_REG = 0x16  # input register: bootloader version (app on a board with the bootloader)
 
@@ -465,7 +469,10 @@ def refuse_if_linkboot(link):
                          "not sending 0xB007, try again") from exc
     if version != 0:
         raise FlashError(LINKBOOT_REFUSAL)
-    raise FlashError("enter: the bootloader version reads 0; not sending 0xB007, try again")
+    raise FlashError("enter: input 0x16 reads 0: this firmware has no link bootloader (a lasting "
+                     "answer, not a glitch), so 0xB007 is not sent. Install the _full_ image over "
+                     "the ROM with link_flash.py --enter on firmware that refuses input 0x16 "
+                     "(exception 0x02), or with an ST-Link")
 
 
 def enter_bootloader(port, baud, cool_timeout, link_factory=None, poll_s=COOL_POLL_S,
@@ -605,7 +612,7 @@ def main(argv=None):
         sync_hint = ""
         if args.enter:
             if not enter_bootloader(args.port, args.baud, args.cool_timeout,
-                                    refuse_linkboot=(kind == "combined")):
+                                    refuse_linkboot=True):
                 sync_hint = NO_REPLY_HINT
             time.sleep(0.2)
         import serial

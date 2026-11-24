@@ -168,7 +168,7 @@ is.
 | 0x04 | `app_check` | why the app is not valid: 0 valid, 1 bad SP or reset vector, 2 no record or wrong build type, 3 bad length, 4 CRC mismatch |
 | 0x05 | `last_error` | 0 none; 1 erase failed; 2 chunk out of range or misaligned; 3 chunk target not blank and not equal; 4 program or verify failed; 5 boot refused (`app_check` says why) |
 | 0x06 | `timeout_s` | seconds left before the timeout back to the app, 0 when none runs |
-| 0x07 | `chunks_written` | 128-byte chunks accepted since the last erase |
+| 0x07 | `chunks_written` | accepted 128-byte chunk writes (FC10) since the last erase, resends included |
 
 **Command register 0x0300 (FC06)**
 
