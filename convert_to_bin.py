@@ -25,6 +25,30 @@ except FileNotFoundError:
 version_str = f"{major}.{minor}.{patch}"
 firmware_dir = "Firmware"
 profile_name = env.get("PIOENV", "unknown")
+
+
+def _has_define(name):
+    for d in env.ParseFlags(env["BUILD_FLAGS"]).get("CPPDEFINES", []):
+        if (d[0] if isinstance(d, (list, tuple)) else str(d)) == name:
+            return True
+    return False
+
+
+# The link bootloader (pages 0-1) has its own version, major.minor, in
+# Lib/LinkBoot/linkboot.h: Firmware/<env>_v<major>.<minor>.bin.
+linkboot_build = _has_define("LINKBOOT_BUILD")
+if linkboot_build:
+    lb_header = "Lib/LinkBoot/linkboot.h"
+    with open(lb_header, "r") as f:
+        lb_text = f.read()
+    lb_ver = []
+    for name in ("LB_VERSION_MAJOR", "LB_VERSION_MINOR"):
+        m = re.search(r"^#define\s+%s\s+(\d+)\b" % name, lb_text, re.M)
+        if m is None:
+            raise SystemExit(f"ERROR: {name} not found in {lb_header}")
+        lb_ver.append(m.group(1))
+    version_str = ".".join(lb_ver)
+
 output_bin = os.path.join(firmware_dir, f"{profile_name}_v{version_str}.bin")
 
 
@@ -32,11 +56,12 @@ output_bin = os.path.join(firmware_dir, f"{profile_name}_v{version_str}.bin")
 # Убедимся, что папка Firmware существует
 os.makedirs(firmware_dir, exist_ok=True)
 
-# --- Build marker (UART link build only) -------------------------------
-# The UART image carries a 32-byte build record at 0xC0. After linking we
-# fill in its length, git SHA, flags and CRC-32 by patching the .elf itself,
-# so PlatformIO's firmware.bin, the Firmware/ copy and ST-Link uploads of the
-# .elf all carry identical bytes.
+# --- Build marker (UART link build and link bootloader only) -----------
+# The UART image and the link bootloader each carry a 32-byte build record
+# at 0xC0 (build types 1 and 3). After linking we fill in its length, git
+# SHA, flags and CRC-32 by patching the .elf itself, so PlatformIO's
+# firmware.bin, the Firmware/ copy and ST-Link uploads of the .elf all carry
+# identical bytes.
 
 def _is_uart_build():
     for d in env.ParseFlags(env["BUILD_FLAGS"]).get("CPPDEFINES", []):
@@ -70,7 +95,7 @@ def _patch_marker(target, source, env):
             f.write(patched[bm.RECORD_OFFSET:bm.RECORD_OFFSET + bm.RECORD_SIZE])
         subprocess.run([objcopy, "--update-section", ".build_info=" + tmp_rec, elf],
                        check=True)
-        rec = bm.check(patched)
+        rec = bm.check(patched, _build_types)
         print("iHeater build marker: %s, CRC 0x%08X"
               % (bm.version_string(rec), rec.image_crc32))
     except (bm.MarkerError, subprocess.CalledProcessError, OSError) as e:
@@ -87,7 +112,7 @@ def _check_marker(target, source, env):
     import build_marker as bm
     try:
         with open(output_bin, "rb") as f:
-            bm.check(f.read())
+            bm.check(f.read(), _build_types)
     except (bm.MarkerError, OSError) as e:
         print("ERROR: build marker check of %s failed: %s" % (output_bin, e))
         return 1
@@ -95,10 +120,12 @@ def _check_marker(target, source, env):
 
 
 uart_build = _is_uart_build()
-if uart_build:
+marker_build = uart_build or linkboot_build
+if marker_build:
     import sys
     sys.path.insert(0, os.path.join(env.subst("$PROJECT_DIR"), "tools"))
     import build_marker as _bm
+    _build_types = (_bm.BUILD_LINKBOOT,) if linkboot_build else (_bm.BUILD_UART,)
     # Git state is an input of the .elf, so a new SHA or dirty state forces a
     # relink, a re-patch and fresh .bin files; a no-change rebuild does nothing.
     _git_sha, _git_flags = _bm.git_info(env.subst("$PROJECT_DIR"))
@@ -115,6 +142,6 @@ env.AddPostAction(
     ]), f"Creating {output_bin}")
 )
 
-if uart_build:
+if marker_build:
     env.AddPostAction("$BUILD_DIR/${PROGNAME}.elf",
                       env.VerboseAction(_check_marker, "Checking build marker"))

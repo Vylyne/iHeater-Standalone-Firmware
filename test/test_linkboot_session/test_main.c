@@ -197,6 +197,17 @@ void test_timeout_s_rounds_up(void)
     TEST_ASSERT_EQUAL_UINT16(1, reg(6));
 }
 
+/* Counted in whole seconds, not divided: check the edges of a second. */
+void test_timeout_s_second_edges(void)
+{
+    lb_tick(&lb, 28999); /* 1001 ms left */
+    TEST_ASSERT_EQUAL_UINT16(2, reg(6));
+    lb_tick(&lb, 1); /* 1000 */
+    TEST_ASSERT_EQUAL_UINT16(1, reg(6));
+    lb_tick(&lb, 999); /* 1 */
+    TEST_ASSERT_EQUAL_UINT16(1, reg(6));
+}
+
 void test_read_past_0x1f_refused(void)
 {
     assert_exception(fc04(0x1F, 2), 4, 2);
@@ -486,6 +497,7 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_read_status_regs);
     RUN_TEST(test_timeout_s_rounds_up);
+    RUN_TEST(test_timeout_s_second_edges);
     RUN_TEST(test_read_past_0x1f_refused);
     RUN_TEST(test_unused_regs_read_zero);
     RUN_TEST(test_bad_crc_and_other_slave_silent);

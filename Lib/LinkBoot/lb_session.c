@@ -67,6 +67,17 @@ static int fail_err(LinkBoot *b, const uint8_t *req, uint8_t err, uint8_t *resp,
     return fail(req, MODBUS_EX_SERVER_FAILURE, resp, cap);
 }
 
+/* Whole seconds left, rounded up. Counted, not divided: a division would
+ * pull libgcc's 280-byte divider into the 2 KB bootloader. */
+static uint16_t timeout_s(const LinkBoot *b)
+{
+    uint16_t s = 0;
+    for (uint32_t t = b->timeout_ms; t > 0U; t = (t > 1000U) ? t - 1000U : 0U) {
+        s++;
+    }
+    return s;
+}
+
 static uint16_t read_reg(const LinkBoot *b, uint16_t a)
 {
     switch (a) {
@@ -76,7 +87,7 @@ static uint16_t read_reg(const LinkBoot *b, uint16_t a)
     case 3: return b->why;
     case 4: return b->app_check;
     case 5: return b->last_error;
-    case 6: return (uint16_t)((b->timeout_ms + 999U) / 1000U);
+    case 6: return timeout_s(b);
     case 7: return b->chunks;
     default: return 0;
     }
