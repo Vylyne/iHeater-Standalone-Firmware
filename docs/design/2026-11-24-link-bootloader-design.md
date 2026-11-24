@@ -354,3 +354,13 @@ or above 0x08007800. `tools/build_marker.py` learns `build_type` 2 and 3.
 - The LED pattern.
 - File layout under `Bootloader/` and `Lib/LinkBoot/`, and how the combined
   image is produced in the post-build step.
+
+## Deviations from this design
+
+- **`boot_entry`.** The design removes `Lib/LinkCore/boot_entry.*` with the
+  ROM-return logic. The rule it held (reset again if `SYSCFG` `MEM_MODE` is not
+  0 or the reset has no reset flags, so a return from the ROM or a stale
+  remap never runs the app) was kept, not dropped: it moved into
+  `lb_boot_decide` in `Lib/LinkBoot/`, so the bootloader applies it before the
+  jump. The app-side `boot_entry` module and `test/test_boot_entry/` were
+  deleted, along with `LinkApp_EarlyBoot` and the `.RamFunc` erase routine.

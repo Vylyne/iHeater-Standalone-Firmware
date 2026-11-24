@@ -1,6 +1,6 @@
 # Bootloader entry over the link (UART build) — design
 
-Status: approved.
+Status: approved. Superseded for the update path by `2026-11-24-link-bootloader-design.md`: `0xB007` now enters the link bootloader and erases nothing. This design still describes the ROM path used to install the combined image (and build type 1 images) with `tools/link_flash.py`.
 
 ## Why
 

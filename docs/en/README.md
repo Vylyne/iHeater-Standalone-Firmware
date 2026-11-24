@@ -153,7 +153,7 @@ In the pulse build, the MODE button **does not cycle modes and does not trigger 
 
 ### Working with iHeater Remote (UART build)
 
-The `iheater_rev1_1_uart` build lets a Remote (an ESP module, a single-board computer, a USB serial adapter) drive iHeater over a Modbus RTU link on USART1. The Remote can set the chamber air temperature, read the state and the air, heater and auxiliary (TH2) temperatures, and clear some faults. The image must stay under the 30 KB limit (the last two flash pages hold the trigger calibration and the fault code).
+The `iheater_rev1_1_uart` build lets a Remote (an ESP module, a single-board computer, a USB serial adapter) drive iHeater over a Modbus RTU link on USART1. The Remote can set the chamber air temperature, read the state and the air, heater and auxiliary (TH2) temperatures, and clear some faults. The app must stay under 28 KB (28,672 bytes; the link bootloader takes the first 2 KB and the last two flash pages hold the trigger calibration and the fault code).
 
 #### Wiring
 
@@ -243,33 +243,37 @@ The exit code is 0 on success, 1 on a timeout or error reply, 2 on bad arguments
 
 #### Firmware update over the link
 
-Writing `0xB007` to holding register `0x0102` makes the board reply, reset and enter the STM32 ROM bootloader (ST USART protocol, AN3155; 8E1, sync with `0x7F`), so the Remote can reflash it over the same two wires.
+The UART build runs behind a small link bootloader of its own (flash pages 0-1, built by `iheater_rev1_1_linkboot`). It speaks the same Modbus RTU as the app (slave 1, 115200 8N1), so the Remote updates the firmware over the two wires it already uses, with no ROM bootloader, no parity switch and no autobaud. The app lives at `0x08000800` (at most 28,672 bytes); the last two pages (calibration and the stored fault code) are never touched.
 
-- **Writing `0xB007` erases the application.** On this chip the ROM bootloader only stays resident if the first flash page is empty, so the board erases page 0 before it jumps. From then on it stays in the ROM bootloader, also across power cycles, until a flash succeeds.
-- **Cool-down rule:** the write is accepted only when the air target is 0, both thermistors read valid and the heater is at or below 50 °C. Otherwise the reply is exception 0x02; any other value gives 0x03. The ROM bootloader cannot run the fan, so write target 0 first and poll the heater temperature. The write is allowed while a fault is latched.
-- **A latched fault survives a reflash.** The fault page is never erased, so after the update the board boots back into the fault.
-- **Erase pages 0–29 only** (never mass erase). Pages 30 and 31 hold the calibration and the stored fault code, and only the flasher's discipline protects them. Write the first 256 bytes last (bytes 4–255 first, then word 0 alone as a 4-byte write, each verified), so a power loss mid-flash still leaves a board that boots into the ROM.
-- **Send `0xB007` once** and nothing more at 8N1 after the reply: the ROM runs at 8E1 and stray frames can upset its baud-rate detection.
-- **Flashing a non-UART build loses the link.** Getting it back needs a power cycle and then the BOOT button.
-- **Recovery.** If `link_flash.py` gets no sync reply, run `link_probe.py COM5 read`. If it answers, the board is still running its firmware: run the flasher again with `--enter`. If it does not answer, run the flasher without `--enter`. The same applies if the board was power-cycled in the middle of a flash (no firmware, so it sits in the ROM); then run it without `--enter`; an already-synced ROM answers the repeated sync byte with NACK, which is fine. If the ROM was left in the middle of a command, for example by a timeout part-way through a write, it may need a power cycle.
+- **Entry.** Writing `0xB007` to holding register `0x0102` makes the board reply, set a RAM flag and reset into the link bootloader. **Nothing is erased:** the app stays intact until a flasher erases it, and if no erase is accepted within 30 s the bootloader resets back into the app. While it waits, input register `0x00` reads `0x8001` (the app reads 1) and LED2 blinks alone.
+- **Cool-down rule:** the write is accepted only when the air target is 0, both thermistors read valid and the heater is at or below 50 °C. Otherwise the reply is exception 0x02; any other value gives 0x03. The bootloader holds the heater and fan off, so write target 0 first and poll the heater temperature. The write is allowed while a fault is latched.
+- **Check for the bootloader first.** Input register `0x16` `bootloader_version` reads the installed bootloader's version (major << 8 | minor). On firmware without a link bootloader it reads 0 or is refused (exception 0x02); never send `0xB007` there, because that firmware still erases its application and drops into the ROM.
+- **A latched fault survives a reflash.** The bootloader refuses to erase or write pages 30-31 and has no mass erase, so the fault page and the calibration are safe whatever a flasher sends. After the update the board boots back into the fault.
+- **The app image only.** Updates over the link use the app-only image `Firmware/iheater_rev1_1_uart_v<ver>.bin` (build type 2). The bootloader checks the app's CRC-32 before it starts it, and an interrupted flash simply fails that check.
+- **First install.** A board without the link bootloader needs the combined image `Firmware/iheater_rev1_1_uart_full_v<ver>.bin` (bootloader, padding to 2048 bytes, app), written at `0x08000000` with `link_flash.py --enter` over the ROM path, or with an ST-Link. `pio run -e iheater_rev1_1_uart -t upload` over an ST-Link writes the **app only** (at `0x08000800`), so it does not install the bootloader: the board then does not start until the bootloader is there.
+- **Over the ROM, Go to `0x08000000`** (the bootloader), never straight to `0x08000800`: a Go to the app skips the bootloader's reset guard. `link_flash.py` does this.
+- **A combined image is refused** on a board that already has the link bootloader (input `0x16` is not 0, or input `0x00` reads `0x8001`); use the app image there.
+- **The bootloader itself is updated by DFU or an ST-Link only,** never over the link. The ROM DFU (BOOT button, a PC on the USB-C port) must write pages 0-1 only, and no flasher may ever mass erase or write pages 30-31.
+- **Recovery.** If the board sits in the bootloader at power-up (the LED2 blink, input `0x00` reads `0x8001`, input `0x03` `why` reads 2), it has no valid app, for example after an unplugged flash. It holds the heater and fan off and waits for ever. Flash the app image with `link_flash.py`; it recognizes the bootloader and skips the entry.
+- **Flashing a non-UART build loses the link** and the bootloader with it. Getting the board back needs a power cycle, then the BOOT button and DFU.
 
-The UART image carries a 32-byte build record at offset `0xC0` (build type, versions, commit SHA and a CRC-32 of the whole image, filled in after linking); `link_flash.py` prints the version and refuses a marked image that is damaged, truncated or not a UART build before it sends anything; an image without a record (older builds, and the analog, pulse and iDryer builds) only gets a warning.
+The UART image carries a 32-byte build record at offset `0xC0` of the image (build type: 1 = UART app for the ROM path, 2 = UART app behind the link bootloader, 3 = the link bootloader; versions, commit SHA and a CRC-32 of the image, filled in after linking); `link_flash.py` prints the version and refuses a marked image that is damaged, truncated or not a UART build before it sends anything; an image without a record (older builds, and the analog, pulse and iDryer builds) only gets a warning.
 
-A bad byte on the line now and then is expected. The flasher tries a refused (NACK) or lost exchange again, up to 5 times in all; after a timeout it first sends single `0x02` bytes to get back in step with the ROM. It writes a chunk again only if the chunk reads back blank, and it reads back and compares everything before it starts the board.
+The Modbus exchanges are safe to repeat. The flasher sends every frame up to 5 times when a reply is lost or damaged; a chunk that already landed is accepted again, and the boot command checks the image's CRC-32 before it starts the app.
 
-The reference flasher `tools/link_flash.py` needs `pyserial` (and `pymodbus` 3.8 or newer for `--enter`), and `tools/build_marker.py` beside it:
+The reference flasher `tools/link_flash.py` needs `pyserial` (and `pymodbus` 3.8 or newer for `--enter` on the ROM path), and `tools/build_marker.py` beside it. For app images it picks the link bootloader path (`tools/linkboot_flash.py` over `tools/rtu.py`, a stdlib Modbus RTU master) by the image's build record:
 
 ```
-python tools/link_flash.py COM5 firmware.bin --enter   # cool down, enter the bootloader, erase, write, verify, start
-python tools/link_flash.py COM5 firmware.bin           # board already in the bootloader
-python tools/link_probe.py COM5 bootloader             # only enter the bootloader (erases the application)
+python tools/link_flash.py COM5 Firmware/iheater_rev1_1_uart_v<ver>.bin       # update: cool down, enter, erase, write, boot
+python tools/link_flash.py COM5 Firmware/iheater_rev1_1_uart_full_v<ver>.bin --enter   # first install over the ROM
+python tools/link_probe.py COM5 bootloader   # only enter the link bootloader (erases nothing)
 ```
 
-`--enter` cools down first: it reads the air target, writes 0 only if needed, and polls the heater every 5 s until it reads 50 °C or less. `--cool-timeout SECONDS` (default 1800) sets how long it waits before giving up. It writes target 0 only when the target is not 0 already, because a board with a latched fault refuses target writes (and already holds target 0); if a needed write is refused, the flasher reports the active fault and stops.
+The link path cools down first: it reads the air target, writes 0 only if needed, and polls the heater every 5 s until it reads 50 °C or less. `--cool-timeout SECONDS` (default 1800) sets how long it waits before giving up. It writes target 0 only when the target is not 0 already, because a board with a latched fault refuses target writes (and already holds target 0); if a needed write is refused, the flasher reports the active fault and stops.
 
-After a recovery flash without `--enter`, the board may keep booting the ROM bootloader until it is power-cycled (on this chip the empty flag may refresh only at power-on). If Modbus does not answer after the flash, power-cycle the board; do not reflash.
+The ROM path (a first install with `--enter`, build type 1 images) is the one the older text described: `0xB007` on firmware that has no link bootloader erases flash page 0 and leaves the board in the ROM bootloader (ST USART protocol, AN3155; 8E1, sync with `0x7F`) until a flash succeeds. It erases pages 0-29 only (never mass erase), writes the first 256 bytes last, and a refused or lost exchange is tried again up to 5 times. If it gets no sync reply, run `link_probe.py COM5 read`: if the board answers it still runs its firmware, so run the flasher again with `--enter`; if it does not, run it without `--enter`. After a recovery flash without `--enter` the board may keep booting the ROM until it is power-cycled; do not reflash.
 
-It refuses an image that is empty, over 30720 bytes, or has a bad stack pointer or reset vector. The exit code is 0 on success, 1 on a failure at run time (NACK or timeout still there after the retries, no sync, the board refused entry, the cool-down timed out), and 2 on bad arguments or an image refused before anything was sent to the board.
+`link_flash.py` refuses an image that is empty, too long (over 28,672 bytes for an app image, 30,720 for the ROM path), or has a bad stack pointer or reset vector, and a bootloader image with no app. The exit code is 0 on success, 1 on a failure at run time (retries used up, no sync, the board refused entry, the cool-down timed out), and 2 on bad arguments or an image refused before anything was sent to the board.
 
 ---
 

@@ -37,7 +37,8 @@ press at power-on.
   Modbus client, reporting into Klipper, and fault UI. This document fixes
   the contract they build against.
 - Reflashing the STM32 over the link is specified in
-  `2026-11-22-bootloader-entry-design.md`.
+  `2026-11-24-link-bootloader-design.md` (the earlier ROM-based path is in
+  `2026-11-22-bootloader-entry-design.md`).
 - Board revisions other than r1.1.
 
 ## Anti-goals
@@ -141,6 +142,7 @@ block; a register is never reused for a different meaning.
 | 0x13 | `hold_remaining_s` | seconds left in a link hold, 0 when the link is fine |
 | 0x14 | `reset_cause` | from `RCC_CSR`: power-on, watchdog, software (fault), pin |
 | 0x15 | `last_fault` | most recent fault code, kept after it is cleared, 0 if none since power-on |
+| 0x16 | `bootloader_version` | version of the installed link bootloader, major << 8 \| minor, read from its build record at 0x080000C0 (magic and `build_type` 3 must be there); 0 if there is none. Firmware without a link bootloader answers a read of 0x16 with exception 0x02, so a flasher must treat 0, a refusal and a timeout as "no link bootloader" and never send `0xB007` there. See `2026-11-24-link-bootloader-design.md`. |
 
 **Holding registers (0x03 / 0x06 / 0x10)**
 
@@ -150,7 +152,7 @@ Control block, from 0x0100:
 |---|---|---|
 | 0x0100 | `air_target_cmd` | write: 0 = off, else `min_target`..`max_air_target` (tenths). Out of range → exception 0x03. Read: same as `air_target`. Rejected with 0x02 while a fault is latched. |
 | 0x0101 | `clear_fault` | write the fault code being cleared (must equal `active_fault`). See "Faults". Reads 0. |
-| 0x0102 | `enter_bootloader` | write `0xB007` → if the cool-down gate passes (`air_target` is 0, both heater and air readings valid, heater at or below `BOOTLOADER_SAFE_TEMP`, 50 °C), heater off, reply, reset, then erase flash page 0 and jump to the ROM bootloader (**the application is erased**: the board stays in the ROM, also across power cycles, until it is reflashed); otherwise exception 0x02. Any other value: exception 0x03. Allowed while a fault is latched. See `2026-11-22-bootloader-entry-design.md`. Reads 0. |
+| 0x0102 | `enter_bootloader` | write `0xB007` → if the cool-down gate passes (`air_target` is 0, both heater and air readings valid, heater at or below `BOOTLOADER_SAFE_TEMP`, 50 °C), heater off, reply, set the RAM entry flag and reset into the link bootloader (**nothing is erased**: the app stays intact until a flasher erases it, and the bootloader starts it again after 30 s if no erase is accepted); otherwise exception 0x02. Any other value: exception 0x03. Allowed while a fault is latched. See `2026-11-24-link-bootloader-design.md` (the older ROM entry, which erased page 0, is in `2026-11-22-bootloader-entry-design.md`). Reads 0. |
 
 Settings block, from 0x0200. Read-only in v1: writes return exception 0x02.
 Values are the compiled-in `config.h` constants.

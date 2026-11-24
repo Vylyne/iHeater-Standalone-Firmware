@@ -10,12 +10,11 @@ Usage:
   python tools/link_probe.py COM5 clear 7     clear active fault code 7
   python tools/link_probe.py COM5 raw         all registers undecoded, plus the
                                               frames on the wire
-  python tools/link_probe.py COM5 bootloader  enter the ROM bootloader (target 0,
-                                              heater at or below 50 °C). This
-                                              ERASES the application: the board
-                                              stays in the ROM, also across
-                                              power cycles, until reflashed
-                                              (tools/link_flash.py).
+  python tools/link_probe.py COM5 bootloader  enter the link bootloader (target 0,
+                                              heater at or below 50 °C). The
+                                              application is not erased; it
+                                              returns after 30 s unless a flash
+                                              starts (tools/link_flash.py).
 
 Exit code 0 on success, 1 on a timeout, a Modbus exception reply or any
 other error, 2 on bad arguments.
@@ -227,20 +226,19 @@ def cmd_clear(link, code):
 
 
 BOOTLOADER_WARNING = (
-    "warning: this ERASES the application. The board stays in the ROM bootloader\n"
-    "(also across power cycles) until a flash succeeds: run tools/link_flash.py\n"
-    "without --enter next."
+    "note: the board resets into the link bootloader. The application is not erased\n"
+    "and starts again after 30 s unless a flash begins (run tools/link_flash.py)."
 )
 
 
 def cmd_bootloader(link):
     """Write 0xB007 once. The link must have been opened with retries=0.
 
-    After the board accepts the write it resets into the ROM bootloader at 8E1,
-    so nothing more may be sent at 8N1. The diagnostic reads below run only
-    when the board answered with a Modbus exception (refused, still in the
-    application); on a timeout or a bad reply they are skipped, because the
-    board may already be in the ROM and further 8N1 frames upset its autobaud.
+    After the board accepts the write it resets into the link bootloader (same
+    8N1 link, nothing erased). The diagnostic reads below run only when the
+    board answered with a Modbus exception (refused, still in the application);
+    on a timeout or a bad reply they are skipped, because the board may already
+    have reset and the state is unknown.
     """
     print(BOOTLOADER_WARNING, file=sys.stderr, flush=True)
     try:
@@ -257,10 +255,10 @@ def cmd_bootloader(link):
     except Exception as exc:  # timeout, bad frame or serial error: state unknown
         raise ProbeError(
             f"bootloader: no usable reply ({exc}). The write was sent once and is not "
-            "repeated. The board may be in the ROM bootloader: try tools/link_flash.py "
-            "without --enter; if it gets no sync, check the board and re-run."
+            "repeated. The board may be in the link bootloader: run tools/link_probe.py "
+            "read to see which side answers (input 0x00 reads 0x8001 in the bootloader)."
         ) from exc
-    print("entering ROM bootloader; switch to 8E1 and sync with 0x7F")
+    print("entering the link bootloader; input 0x00 reads 0x8001 once it is up")
 
 
 def fault_code(text):
@@ -284,7 +282,7 @@ def main(argv=None):
     p = sub.add_parser("clear", help="write clear_fault with the active fault code")
     p.add_argument("code", type=fault_code, help="fault code, e.g. 7 or 0x07")
     sub.add_parser("bootloader",
-                   help="write 0xB007 to enter the ROM bootloader (erases the application)")
+                   help="write 0xB007 to enter the link bootloader (the application is not erased)")
     sub.add_parser("raw", help="print all registers undecoded and log the frames")
     args = ap.parse_args(argv)
 
