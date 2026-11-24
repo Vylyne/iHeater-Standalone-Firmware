@@ -66,6 +66,7 @@ static uint32_t __attribute__((section(".text.gap.crc32_hw"))) crc32_hw(void *ct
 {
     (void)ctx;
     RCC->AHBENR |= RCC_AHBENR_CRCEN;
+    (void)RCC->AHBENR; /* let the clock reach the unit before CR is written */
     CRC->CR = CRC_CR_REV_OUT | CRC_CR_REV_IN_0 | CRC_CR_RESET;
     for (uint32_t i = 0; i < len; i++) {
         /* the four bytes at zero_off count as 0 (i < zero_off wraps high) */

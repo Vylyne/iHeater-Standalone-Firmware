@@ -23,7 +23,8 @@ uint8_t lb_app_check(const LbFlash *f)
         return LB_APP_BAD_VECTORS;
 
     memcpy(&bi, f->app + BUILD_RECORD_OFFSET, sizeof bi); /* byte copy: flash may be unaligned for the struct */
-    if (bi.magic != BUILD_INFO_MAGIC || bi.build_type != BUILD_TYPE_UART_LINKBOOT)
+    if (bi.magic != BUILD_INFO_MAGIC || bi.record_version != BUILD_INFO_VERSION ||
+        bi.build_type != BUILD_TYPE_UART_LINKBOOT)
         return LB_APP_BAD_RECORD;
     if (bi.image_length < MIN_IMAGE_LEN || bi.image_length > LB_APP_SIZE)
         return LB_APP_BAD_LENGTH;
@@ -55,7 +56,8 @@ uint16_t lb_record_version(const uint8_t *rec)
     BuildInfo bi;
 
     memcpy(&bi, rec, sizeof bi);
-    if (bi.magic != BUILD_INFO_MAGIC || bi.build_type != BUILD_TYPE_LINKBOOT)
+    if (bi.magic != BUILD_INFO_MAGIC || bi.record_version != BUILD_INFO_VERSION ||
+        bi.build_type != BUILD_TYPE_LINKBOOT)
         return 0;
     return bi.fw_version;
 }

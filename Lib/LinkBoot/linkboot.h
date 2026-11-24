@@ -50,7 +50,8 @@ LbBoot lb_boot_decide(uint32_t flag, uint32_t flag_inv, uint32_t rcc_csr, uint32
 /* Bitwise zlib CRC-32 (tests, and the fallback when no hardware unit is used). */
 uint32_t lb_crc32_sw(void *ctx, const uint8_t *p, uint32_t len, uint32_t zero_off);
 
-/* fw_version of a link bootloader record at rec, or 0 if it is not one. */
+/* fw_version of a link bootloader record (magic, record version 1, build
+ * type 3) at rec, or 0 if it is not one. */
 uint16_t lb_record_version(const uint8_t *rec);
 
 /* ---- Modbus session (lb_session.c) ---- */

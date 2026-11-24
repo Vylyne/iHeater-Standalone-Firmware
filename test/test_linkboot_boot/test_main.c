@@ -99,6 +99,21 @@ void test_app_wrong_magic_or_type(void)
     TEST_ASSERT_EQUAL_UINT8(LB_APP_BAD_RECORD, lb_app_check(&fake));
 }
 
+/* Design: the record must be version 1; a CRC-sealed image with any other
+ * record version is not ours to run. */
+void test_app_wrong_record_version(void)
+{
+    uint16_t v = 0;
+    patch_record(offsetof(BuildInfo, record_version), &v, 2);
+    TEST_ASSERT_EQUAL_UINT8(LB_APP_BAD_RECORD, lb_app_check(&fake));
+    v = BUILD_INFO_VERSION + 1u;
+    patch_record(offsetof(BuildInfo, record_version), &v, 2);
+    TEST_ASSERT_EQUAL_UINT8(LB_APP_BAD_RECORD, lb_app_check(&fake));
+    v = BUILD_INFO_VERSION;
+    patch_record(offsetof(BuildInfo, record_version), &v, 2);
+    TEST_ASSERT_EQUAL_UINT8(LB_APP_OK, lb_app_check(&fake));
+}
+
 void test_app_bad_length(void)
 {
     uint32_t lens[] = {0, 0xDFu, LB_APP_SIZE + 1u, 0xFFFFFFFFu};
@@ -173,9 +188,13 @@ void test_record_version(void)
     BuildInfo bi;
     memset(&bi, 0, sizeof bi);
     bi.magic = BUILD_INFO_MAGIC;
+    bi.record_version = BUILD_INFO_VERSION;
     bi.build_type = BUILD_TYPE_LINKBOOT;
     bi.fw_version = 0x0100;
     TEST_ASSERT_EQUAL_HEX16(0x0100, lb_record_version((const uint8_t *)&bi));
+    bi.record_version = BUILD_INFO_VERSION + 1u;
+    TEST_ASSERT_EQUAL_HEX16(0, lb_record_version((const uint8_t *)&bi));
+    bi.record_version = BUILD_INFO_VERSION;
     bi.build_type = BUILD_TYPE_UART_LINKBOOT;
     TEST_ASSERT_EQUAL_HEX16(0, lb_record_version((const uint8_t *)&bi));
     bi.build_type = BUILD_TYPE_LINKBOOT;
@@ -192,6 +211,7 @@ int main(void)
     RUN_TEST(test_app_bad_sp);
     RUN_TEST(test_app_even_or_outside_reset_vector);
     RUN_TEST(test_app_wrong_magic_or_type);
+    RUN_TEST(test_app_wrong_record_version);
     RUN_TEST(test_app_bad_length);
     RUN_TEST(test_app_length_bounds_ok);
     RUN_TEST(test_app_bad_crc);
