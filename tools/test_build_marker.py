@@ -9,9 +9,9 @@ from pathlib import Path
 from unittest import mock
 
 from build_marker import (
-    FLAG_DIRTY, FLAG_NO_GIT, MAGIC, MarkerError, RECORD_OFFSET,
-    RECORD_SIZE, check, find_record, git_info, image_crc, patch,
-    version_string,
+    BL_SIZE, FLAG_DIRTY, FLAG_NO_GIT, MAGIC, MarkerError, RECORD_OFFSET,
+    RECORD_SIZE, check, check_combined, combine, find_record, git_info,
+    image_crc, kind, patch, version_string,
 )
 from link_flash import FlashError, check_image
 
@@ -126,6 +126,53 @@ class BuildMarkerTests(unittest.TestCase):
         sha, flags = git_info(str(root))
         self.assertNotEqual(sha, 0)
         self.assertFalse(flags & FLAG_NO_GIT)
+
+
+class CombinedImageTests(unittest.TestCase):
+    def setUp(self):
+        self.bl = patch(make_image(size=1500, build_type=3), 0x11111111, 0)
+        self.app = patch(make_image(size=3000, build_type=2), 0x22222222, 0)
+
+    def test_check_accepts_listed_types(self):
+        self.assertEqual(check(self.app, (2,)).build_type, 2)
+        with self.assertRaisesRegex(MarkerError, "wrong build type 2"):
+            check(self.app)
+
+    def test_combine_pads_and_checks(self):
+        img = combine(self.bl, self.app)
+        self.assertEqual(
+            img, self.bl + bytes([0xFF]) * (BL_SIZE - len(self.bl)) + self.app)
+        bl, app = check_combined(img)
+        self.assertEqual((bl.build_type, app.build_type), (3, 2))
+
+    def test_combined_refuses_bad_half(self):
+        img = bytearray(combine(self.bl, self.app))
+        img[0x200] ^= 1
+        with self.assertRaisesRegex(MarkerError, "bootloader"):
+            check_combined(bytes(img))
+        img = bytearray(combine(self.bl, self.app))
+        img[BL_SIZE + 0x200] ^= 1
+        with self.assertRaisesRegex(MarkerError, "app"):
+            check_combined(bytes(img))
+
+    def test_combined_refuses_non_ff_padding(self):
+        img = bytearray(combine(self.bl, self.app))
+        img[len(self.bl) + 4] = 0
+        with self.assertRaisesRegex(MarkerError, "padding"):
+            check_combined(bytes(img))
+
+    def test_combine_refuses_oversize_bootloader(self):
+        big = patch(make_image(size=BL_SIZE + 1, build_type=3), 1, 0)
+        with self.assertRaises(MarkerError):
+            combine(big, self.app)
+
+    def test_kind(self):
+        self.assertEqual(kind(patch(make_image(), 1, 0)), "rom")
+        self.assertEqual(kind(make_image()[:100]), "rom")
+        self.assertEqual(kind(self.app), "app")
+        self.assertEqual(kind(combine(self.bl, self.app)), "combined")
+        with self.assertRaises(MarkerError):
+            kind(self.bl)
 
 
 class LinkFlashCheckImage(unittest.TestCase):

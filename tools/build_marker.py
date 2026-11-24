@@ -12,6 +12,9 @@ RECORD_OFFSET = 0xC0
 RECORD_SIZE = 32
 RECORD_VERSION = 1
 BUILD_UART = 1
+BUILD_UART_LINKBOOT = 2
+BUILD_LINKBOOT = 3
+BL_SIZE = 2048
 FLAG_DIRTY = 1
 FLAG_NO_GIT = 2
 
@@ -60,7 +63,7 @@ def image_crc(data):
     return zlib.crc32(bytes(buf))
 
 
-def check(data):
+def check(data, build_types=(BUILD_UART,)):
     """Return the Record or raise MarkerError on the first failure."""
     rec = find_record(data)
     if rec is None:
@@ -69,7 +72,7 @@ def check(data):
         raise MarkerError(f"unsupported record version {rec.record_version}")
     if rec.record_size != RECORD_SIZE:
         raise MarkerError(f"unexpected record size {rec.record_size}")
-    if rec.build_type != BUILD_UART:
+    if rec.build_type not in build_types:
         raise MarkerError(f"wrong build type {rec.build_type}")
     if rec.image_length != len(data):
         raise MarkerError(
@@ -77,6 +80,54 @@ def check(data):
     if rec.image_crc32 != image_crc(data):
         raise MarkerError("image CRC mismatch")
     return rec
+
+
+def check_combined(data):
+    """Check a bootloader + app image; return (bootloader, app) Records."""
+    bl = find_record(data)
+    if bl is None or bl.build_type != BUILD_LINKBOOT:
+        raise MarkerError("bootloader: no link-bootloader record at 0xC0")
+    if bl.image_length > BL_SIZE:
+        raise MarkerError(
+            f"bootloader: {bl.image_length} B exceeds {BL_SIZE} B")
+    try:
+        bl = check(data[:bl.image_length], (BUILD_LINKBOOT,))
+    except MarkerError as exc:
+        raise MarkerError(f"bootloader: {exc}") from None
+    if data[bl.image_length:BL_SIZE] != bytes([0xFF]) * (BL_SIZE - bl.image_length):
+        raise MarkerError("bootloader padding is not all 0xFF")
+    try:
+        app = check(data[BL_SIZE:], (BUILD_UART_LINKBOOT,))
+    except MarkerError as exc:
+        raise MarkerError(f"app: {exc}") from None
+    return bl, app
+
+
+def combine(bl, app):
+    """Join a bootloader image and an app image at the 2 KB boundary."""
+    try:
+        check(bl, (BUILD_LINKBOOT,))
+        check(app, (BUILD_UART_LINKBOOT,))
+    except MarkerError as exc:
+        raise MarkerError(f"cannot combine: {exc}") from None
+    if len(bl) > BL_SIZE:
+        raise MarkerError(f"bootloader is {len(bl)} B, limit {BL_SIZE} B")
+    return bl + bytes([0xFF]) * (BL_SIZE - len(bl)) + app
+
+
+def kind(data):
+    """Classify an image: "rom", "app" or "combined"; MarkerError if unusable."""
+    rec = find_record(data)
+    if rec is None or rec.build_type == BUILD_UART:
+        return "rom"
+    if rec.build_type == BUILD_UART_LINKBOOT:
+        return "app"
+    if rec.build_type == BUILD_LINKBOOT:
+        app = find_record(data[BL_SIZE:])
+        if app is not None and app.build_type == BUILD_UART_LINKBOOT:
+            return "combined"
+        raise MarkerError("bootloader image without an app at 0x800")
+    raise MarkerError(f"unknown build type {rec.build_type}")
 
 
 def patch(data, git_sha, flags):
