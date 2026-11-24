@@ -265,6 +265,33 @@ class FlashTests(Fixture):
         self.assertEqual(len(self.sent(board, 6, 0x0102)), linkboot_flash.TRIES)
         self.assertEqual(board.mode, "app")
 
+    def test_first_entry_reply_lost_resend_gets_bootloader_exception(self):
+        # The board took 0xB007 and reset; only the first reply is lost. The
+        # resend reaches the bootloader, which answers exception 0x02.
+        board = FakeBoard(hook=lambda n, r: "drop_reply" if r[1] == 6 and r[2:4] == b""
+                          and len(self.sent_so_far(board, 0x0102)) == 1 else None)
+        self.flash(board, self.image(300))
+        self.assertEqual(len(self.sent(board, 6, 0x0102)), 2)
+        self.assertEqual(board.mode, "app")
+
+    def sent_so_far(self, board, addr):
+        return self.sent(board, 6, addr)
+
+    def test_lost_0x16_read_never_sends_entry(self):
+        board = FakeBoard(hook=lambda n, r: "drop_reply" if r[1] == 4 and r[2:4] == b"\x00\x16" else None)
+        with self.assertRaises(linkboot_flash.LinkbootError):
+            self.flash(board, self.image(300))
+        self.assertEqual(self.sent(board, 6, 0x0102), [])
+        self.assertEqual(board.mode, "app")
+
+    def test_zero_0x16_never_sends_entry(self):
+        board = FakeBoard()
+        orig = board.read_input
+        board.read_input = lambda a, c: bytes([4, 2 * c]) + b"\x00\x00" * c if a == 0x16 else orig(a, c)
+        with self.assertRaisesRegex(linkboot_flash.LinkbootError, "link bootloader"):
+            self.flash(board, self.image(300))
+        self.assertEqual(self.sent(board, 6, 0x0102), [])
+
     def test_entry_refused_by_board(self):
         board = FakeBoard()
         board.write_single = lambda a, v, p: board.exc(6, 2) if a == 0x0102 else FakeBoard.write_single(board, a, v, p)
@@ -315,7 +342,6 @@ class FlashTests(Fixture):
 
     def test_other_chunk_error_fails(self):
         board = FakeBoard(mode="boot")
-        orig = board.write_chunk
 
         def bad(addr, count, data, pdu):
             board.last_error = 4
@@ -324,7 +350,6 @@ class FlashTests(Fixture):
         with self.assertRaisesRegex(linkboot_flash.LinkbootError, "last_error 4"):
             self.flash(board, self.image(300))
         self.assertEqual(board.erases, 1)
-        del orig
 
     def test_refused_boot_restarts_once_then_succeeds(self):
         board = FakeBoard(mode="boot")

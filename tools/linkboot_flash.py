@@ -102,13 +102,24 @@ def _enter(link, master, cool_timeout, sleep, clock):
     except Exception as exc:  # FlashError or ProbeError from the cool-down
         raise LinkbootError(str(exc)) from exc
     print("writing 0xB007 (heater and fan off, board resets into the bootloader) ...", flush=True)
-    try:
-        link.write(CONTROL_ENTRY_REG, ENTRY_KEY)
-    except rtu.RtuException as exc:
-        raise LinkbootError(f"the board refused 0xB007: {exc}; it needs air target 0, valid "
-                            "readings and the heater at or below 50 °C. It is still running "
-                            "its application") from exc
-    except _NoReply:
+    # Send 0xB007 by hand: once a try has gone unanswered the board may have
+    # taken it and reset, so an exception to a resend (the bootloader answers
+    # 0x0102 with 0x02) is not a refusal; only an exception to a first try is.
+    unanswered = False
+    for _ in range(TRIES):
+        try:
+            master.write(CONTROL_ENTRY_REG, ENTRY_KEY)
+            break
+        except rtu.RtuException as exc:
+            if not unanswered:
+                raise LinkbootError(
+                    f"the board refused 0xB007: {exc}; it needs air target 0, valid "
+                    "readings and the heater at or below 50 °C. It is still running "
+                    "its application") from exc
+            break  # a resend reached the bootloader (or the app); the poll decides
+        except rtu.RtuError:
+            unanswered = True
+    else:
         print("warning: no usable reply to 0xB007; polling in case the board reset anyway",
               flush=True)
     deadline = clock() + ENTRY_WAIT

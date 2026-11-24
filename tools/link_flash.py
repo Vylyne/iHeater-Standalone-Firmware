@@ -529,7 +529,7 @@ def main(argv=None):
                          "the ROM bootloader by writing 0xB007 to 0x0102 once; erases the "
                          "application. Ignored for build type 2 images (entry is automatic)")
     ap.add_argument("--cool-timeout", type=float, default=COOL_TIMEOUT_S, metavar="SECONDS",
-                    help="with --enter: give up if the heater has not cooled to 50 °C within "
+                    help="before entering a bootloader (--enter on the ROM path, always on the link-bootloader path): give up if the heater has not cooled to 50 °C within "
                          f"this time (default {COOL_TIMEOUT_S:.0f}; polled every {COOL_POLL_S:.0f} s)")
     ap.add_argument("--baud", type=int, default=115200,
                     help="serial baud rate, used for Modbus (--enter) and for the ROM "
