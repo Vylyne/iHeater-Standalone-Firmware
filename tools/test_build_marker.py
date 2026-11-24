@@ -179,7 +179,7 @@ class LinkFlashCheckImage(unittest.TestCase):
     def test_marked_ok(self):
         self.assertEqual(
             check_image(patch(make_image(), 0x1A2B3C4D, 0)),
-            "UART build v0.5.0-1a2b3c4, protocol 1, checksum OK")
+            ("rom", "UART build v0.5.0-1a2b3c4, protocol 1, checksum OK"))
 
     def test_marked_bad_crc(self):
         d = bytearray(patch(make_image(), 0x1A2B3C4D, 0))
@@ -187,18 +187,27 @@ class LinkFlashCheckImage(unittest.TestCase):
         with self.assertRaisesRegex(FlashError, "CRC"):
             check_image(bytes(d))
 
-    def test_marked_pulse(self):
+    def test_marked_unknown_build_type(self):
         with self.assertRaisesRegex(FlashError, "build type"):
-            check_image(patch(make_image(build_type=2), 1, 0))
+            check_image(patch(make_image(build_type=4), 1, 0))
+
+    def test_marked_app_kind(self):
+        kind_, line = check_image(patch(make_image(build_type=2), 1, 0))
+        self.assertEqual(kind_, "app")
+        self.assertIn("checksum OK", line)
+
+    def test_bootloader_alone_refused(self):
+        with self.assertRaisesRegex(FlashError, "app"):
+            check_image(patch(make_image(build_type=3), 1, 0))
 
     def test_unmarked_warns(self):
         d = bytearray(make_image())
         d[0xC0:0xC4] = b"\0" * 4
-        self.assertTrue(check_image(bytes(d)).startswith("warning:"))
+        self.assertTrue(check_image(bytes(d))[1].startswith("warning:"))
 
     def test_short_valid_image_warns(self):
         d = struct.pack("<II", 0x20001800, 0x08000101) + b"\0" * 100
-        self.assertTrue(check_image(d).startswith("warning:"))
+        self.assertTrue(check_image(d)[1].startswith("warning:"))
 
     def test_bad_sp_still_refused(self):
         d = bytearray(patch(make_image(), 1, 0))

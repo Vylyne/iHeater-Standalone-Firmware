@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-"""Reference flasher for the iHeater UART build (STM32 ROM bootloader, AN3155).
+"""Reference flasher for the iHeater UART build.
+
+Two paths, chosen by the image's build record:
+  build type 2 (app-only, for the link bootloader): Modbus RTU only, through the
+    link bootloader (tools/linkboot_flash.py). The tool enters the bootloader
+    itself (cool-down, then 0xB007), erases pages 2..29, writes 128-byte
+    chunks (an exact resend is harmless), then asks the bootloader to start the
+    app and waits for it to answer. --enter is not needed and is ignored. A
+    board without the link bootloader (input 0x16 refused) is left alone.
+  build type 1 or no record: the STM32 ROM bootloader (AN3155), described below.
+A bootloader image without an app (build type 3 alone) is refused.
 
 Needs pyserial; --enter also needs pymodbus 3.8 or newer (3.x):
   pip install "pymodbus>=3.8,<4" pyserial
@@ -40,7 +50,8 @@ Exit codes:
      step)
   2  bad arguments, an unreadable file, or an image refused by the checks
      (empty, over 30720 B, bad stack pointer or reset vector, a marked image
-     with a bad record, length or checksum); nothing was sent to the board
+     with a bad record, length or checksum, a bootloader image without an
+     app); nothing was sent to the board
 """
 
 import argparse
@@ -56,6 +67,7 @@ LAST_PAGE = 29
 RAM_BASE, RAM_END = 0x20000000, 0x20001800
 VECTOR_END = 0x08007800    # reset vector must lie below the NVS page
 CHUNK = 256
+APP_MAX_IMAGE = 28672      # app-only image for the link bootloader: 0x0800..0x7800
 
 ACK, NACK, SYNC = 0x79, 0x1F, 0x7F
 CMD_GET, CMD_GET_ID, CMD_READ, CMD_GO = 0x00, 0x02, 0x11, 0x21
@@ -92,8 +104,10 @@ class Nack(FlashError):
 def check_image(data):
     """Raise FlashError unless data looks like a UART-build application image.
 
-    Returns a line to print: the version for an image with a valid build
-    record, or a warning for an image without one."""
+    Returns (kind, line): kind is "rom", "app" (build type 2, for the link
+    bootloader) or "combined" (bootloader + app); line is the text to print:
+    the version for an image with a valid build record, or a warning for an
+    image without one."""
     if not data:
         raise FlashError("image is empty")
     if len(data) > MAX_IMAGE:
@@ -106,14 +120,26 @@ def check_image(data):
         raise FlashError(f"stack pointer 0x{sp:08X} is outside 0x{RAM_BASE:08X}..0x{RAM_END:08X}")
     if not FLASH_BASE <= pc < VECTOR_END:
         raise FlashError(f"reset vector 0x{pc:08X} is outside 0x{FLASH_BASE:08X}..0x{VECTOR_END:08X}")
-    if build_marker.find_record(data) is None:
-        return "warning: this image has no checksum or version"
     try:
-        rec = build_marker.check(data)
+        kind = build_marker.kind(data)
+        if kind == "rom":
+            if build_marker.find_record(data) is None:
+                return kind, "warning: this image has no checksum or version"
+            rec = build_marker.check(data)
+            return kind, (f"UART build {build_marker.version_string(rec)}, "
+                          f"protocol {rec.protocol_version}, checksum OK")
+        if kind == "app":
+            if len(data) > APP_MAX_IMAGE:
+                raise FlashError(f"app image is {len(data)} B, over the {APP_MAX_IMAGE} B "
+                                 "the link bootloader accepts")
+            rec = build_marker.check(data, (build_marker.BUILD_UART_LINKBOOT,))
+            return kind, (f"UART app for the link bootloader {build_marker.version_string(rec)}, "
+                          f"protocol {rec.protocol_version}, checksum OK")
+        bl, app = build_marker.check_combined(data)
+        return kind, (f"combined image: bootloader {build_marker.version_string(bl)} + "
+                      f"UART app {build_marker.version_string(app)}, checksums OK")
     except build_marker.MarkerError as exc:
         raise FlashError(f"build record: {exc}") from exc
-    return (f"UART build {build_marker.version_string(rec)}, "
-            f"protocol {rec.protocol_version}, checksum OK")
 
 
 def xor(data):
@@ -463,20 +489,45 @@ NO_REPLY_HINT = (". There was no reply to 0xB007 and it was not resent. Check th
                  "not, re-run WITHOUT --enter")
 
 
+def flash_app_linkboot(args, data):
+    """Send a build-type-2 app image through the link bootloader (Modbus, 8N1)."""
+    import link_probe
+    import linkboot_flash
+    import rtu
+
+    if args.enter:
+        print("note: --enter is not needed for this image; the tool enters the link "
+              "bootloader automatically", file=sys.stderr)
+    master = None
+    try:
+        master = rtu.RtuMaster(args.port, baud=args.baud)
+        linkboot_flash.flash_linkboot(master, data, args.cool_timeout)
+    except (linkboot_flash.LinkbootError, link_probe.ProbeError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        if master is not None:
+            master.close()
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description="Flash an iHeater UART build through the STM32 ROM bootloader (AN3155). "
-                    "WARNING: --enter erases the application; the board stays in the ROM "
-                    "bootloader, also across power cycles, until a flash succeeds.",
+        description="Flash an iHeater UART build. An app-only image (build type 2) goes "
+                    "through the link bootloader over Modbus; build type 1 images go through "
+                    "the STM32 ROM bootloader (AN3155). WARNING: on the ROM path --enter "
+                    "erases the application; the board stays in the ROM bootloader, also "
+                    "across power cycles, until a flash succeeds.",
         epilog="exit codes: 0 success; 1 failure at run time (NACK, timeout, no sync, "
                "entry refused, cool-down timeout, serial or Modbus error); 2 bad arguments "
                "or an image refused by the checks (nothing was sent to the board)",
     )
     ap.add_argument("port", help="serial port, e.g. COM5 or /dev/ttyUSB0")
-    ap.add_argument("image", help="firmware .bin (a UART build)")
+    ap.add_argument("image", help="firmware .bin (a UART build; build type 2 or 1)")
     ap.add_argument("--enter", action="store_true",
-                    help="cool down (air target 0 if not already, heater <= 50 °C), then enter the ROM "
-                         "bootloader by writing 0xB007 to 0x0102 once; erases the application")
+                    help="ROM path: cool down (air target 0 if not already, heater <= 50 °C), then enter "
+                         "the ROM bootloader by writing 0xB007 to 0x0102 once; erases the "
+                         "application. Ignored for build type 2 images (entry is automatic)")
     ap.add_argument("--cool-timeout", type=float, default=COOL_TIMEOUT_S, metavar="SECONDS",
                     help="with --enter: give up if the heater has not cooled to 50 °C within "
                          f"this time (default {COOL_TIMEOUT_S:.0f}; polled every {COOL_POLL_S:.0f} s)")
@@ -494,10 +545,14 @@ def main(argv=None):
         print(f"error: {exc}", file=sys.stderr)
         return 2
     try:
-        print(check_image(data))
+        kind, line = check_image(data)
+        print(line)
     except FlashError as exc:
         print(f"error: image: {exc}", file=sys.stderr)
         return 2
+
+    if kind == "app":
+        return flash_app_linkboot(args, data)
 
     try:
         sync_hint = ""
