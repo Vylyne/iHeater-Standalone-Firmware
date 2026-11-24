@@ -26,6 +26,9 @@ void thermistor_set_coefficients(Thermistor *therm,
 // Расчёт температуры из значения АЦП
 float thermistor_calc_temp(Thermistor *therm, float adc_value);
 
+// Natural log in float only (no double maths); matches logf on 0, inf, NaN
+float thermistor_ln(float x);
+
 // Функция для получения данных из таблицы
 const ThermistorData* get_thermistor_data(uint8_t type);
 
