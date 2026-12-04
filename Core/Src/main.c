@@ -28,6 +28,7 @@
 #include "pid.h"
 #include "ema_filter.h"
 #include "pulse_input.h"
+#include "heater_watch.h"
 #if INPUT_MODE == INPUT_MODE_UART
 #include "air_watch.h"
 #include "link_app.h"
@@ -142,10 +143,7 @@ const float mode_temperatures[] = {MODE_TEMP_0, MODE_TEMP_1, MODE_TEMP_2, MODE_T
 volatile float output = 0.0f;
 volatile uint8_t timer_counter = 0;
 
-uint32_t heater_start_time = 0;
-float heater_start_temp = 0.0f;
-bool heater_warming_up = false;
-bool heater_fault = false;
+static HeaterWatch heater_watch;
 
 uint8_t last_mode = MODE_0;
 uint32_t air_target_timer = 0;
@@ -342,6 +340,7 @@ int main(void)
   }
 
   reset_LEDs(10);
+  heater_watch_init(&heater_watch);
 
 #if INPUT_MODE == INPUT_MODE_UART
   // Requests that arrived during the boot sequence are stale; never apply them late.
@@ -535,41 +534,10 @@ int main(void)
       NVIC_SystemReset();
     }
 
-    if (!heater_fault && mode != MODE_TEMP_0)
-    {
-      if (pwm > HEATER_MIN_PWM)
-      {
-        if (!heater_warming_up)
-        {
-          //* Mark the start time of heating
-          heater_start_time = HAL_GetTick();
-          heater_start_temp = heater_temp;
-          heater_warming_up = true;
-        }
-        else
-        {
-          //* Already heating - check progress
-          if (heater_temp > heater_start_temp + HEATER_MIN_TEMP_DELTA)
-          {
-            //* Temperature is rising - all good
-            heater_warming_up = false;
-          }
-          else if (HAL_GetTick() - heater_start_time > HEATER_RESPONSE_TIMEOUT_MS)
-          {
-            //* Timeout expired, but temperature didn't rise - fault
-            heater_fault = true;
-            heater_warming_up = false;
-          }
-        }
-      }
-      else
-      {
-        //* Reset warm-up tracking
-        heater_warming_up = false;
-      }
-    }
-
-    if (heater_fault)
+    //* Heater response check. The heater is forced off in MODE_0 and calibration
+    //* (see "Just in case" below), and `pwm` keeps its last value there.
+    bool heat_on = !(mode == MODE_0 || mode == CALIBRATION_STEP_1 || mode == CALIBRATION_STEP_2);
+    if (heater_watch_tick(&heater_watch, heat_on, pwm, heater_temp, air_temp, HAL_GetTick()))
     {
       SaveErrorCode(ERROR_FAULT_HEATER_NORESP);
       NVIC_SystemReset();

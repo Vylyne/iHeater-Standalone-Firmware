@@ -140,6 +140,7 @@ enum Mode
 #define HEATER_MIN_TEMP_DELTA 0.1f                  // Minimum required temperature increase
 #define HEATER_RESPONSE_TIMEOUT_MS (1000 * 60 * 30) // Time to wait for heater response
 #define HEATER_MIN_PWM 80.0f                        // Minimum PWM value for response check
+#define HEATER_HOT_DELTA_C 15.0f                    // Heater this far above the air is proven working: no response check
 
 #define AIR_MIN_TEMP_DELTA 1.0f                  // Minimum required air temperature increase
 #define AIR_RESPONSE_TIMEOUT_MS (1000 * 60 * 30) // Time to wait for air response

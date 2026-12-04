@@ -18,6 +18,8 @@ Changelog
 - All builds: the thermistor maths uses a float-only natural log instead of newlib `logf`, which works in double and pulled in about 5.6 KB of soft double maths; readings are unchanged (within a few float ulps), and open or shorted sensors read exactly as before
 - `tools/link_probe.py bootloader` reads input 0x16 first and refuses to send 0xB007 to firmware without the link bootloader (that firmware would erase its application); `--force` overrides. `link_probe.py read` shows the bootloader's own registers and input 0x16
 - `tools/link_flash.py --enter` on the ROM path now refuses a board with the link bootloader for every ROM-path image, not only combined ones
+- All builds: fixed a false fault 0x02 (heater not responding) the moment heating was turned back on: turning heat off left the check's start time and temperature in place, so after more than 30 min off a cold heater was compared with the old hot one and faulted at once; turning heat off (or calibration) now drops the check
+- All builds: fault 0x02 no longer checks a heater more than 15 °C (`HEATER_HOT_DELTA_C`) above the air, which proves the element and its thermistor work; a heater that levels off below its setpoint at full power no longer faults, while a dead element still faults once it cools to within 15 °C of the air
 
 **v0.5.0**
 - New build `iheater_rev1_1_pulse` for pairing with the ESP-based iHeater-link module
