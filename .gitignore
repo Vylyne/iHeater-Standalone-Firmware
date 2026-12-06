@@ -8,6 +8,7 @@ Firmware
 .pio/
 .pioenvs/
 .build/
+.gitignore.optional
 
 # VSCode
 .vscode/
